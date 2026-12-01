@@ -25,8 +25,12 @@
       "#6d28d9",
       "#7c3aed"
     ],
+    "active_text": [
+      "#ffffff",
+      "#DCE4EE"
+    ],
     "select_border": [
-      "#2e1065",
+      "#5e2c65",
       "#ffffff"
     ],
     "ghost_text": [
@@ -44,6 +48,10 @@
     "danger_hover": [
       "#ef4444",
       "#dc2626"
+    ],
+    "danger_text": [
+      "#ffffff",
+      "#ffffff"
     ],
     "window_bg": [
       "#f3f0f8",
@@ -137,10 +145,6 @@
       "#b8b0cc",
       "#2d2447"
     ],
-    "switch_knob": [
-      "#ffffff",
-      "#f3e8ff"
-    ],
     "slider_track": [
       "#b8b0cc",
       "#2d2447"
@@ -205,6 +209,18 @@
       "#3b0764",
       "#e9d5ff"
     ],
+    "success": [
+      "#2e9e5b",
+      "#58c987"
+    ],
+    "link": [
+      "#2f7fd8",
+      "#4a9eff"
+    ],
+    "pulse_ring": [
+      "#ffffff",
+      "#ffffff"
+    ],
     "tooltip_bg": [
       "#1e1b2e",
       "#f3e8ff"
@@ -216,11 +232,14 @@
   },
   "shapes": {
     "button_radius": 8,
-    "frame_radius": 10,
+    "frame_radius": 6,
     "entry_radius": 6,
     "tile_radius": 10,
     "sidebar_radius": 8,
-    "texture_inset": 0
+    "texture_inset": 0,
+    "tile_gap": 8,
+    "select_width": 3,
+    "scrollbar_width": 14
   },
   "fonts": {
     "family": "Segoe UI",
@@ -237,5 +256,6 @@
       "#c084fc",
       "#a855f7"
     ]
-  }
+  },
+  "auto_contrast": true
 }

@@ -12,7 +12,9 @@ from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QPushButton, QScrollArea, QSizePolicy, QTextEdit, QVBoxLayout, QWidget)
 
+import anim
 import dialogs
+import backdrop_view
 import firstrun
 import sounds
 import theme
@@ -32,6 +34,8 @@ SIDE_NARROW, SIDE_WIDE = 190, 250
 class NotesWindow(QWidget):
     def __init__(self, master, store, on_folder_change, anchor=None):
         super().__init__(master, Qt.WindowType.Window)
+        self.FADE_IN = True  # появляется плавно (anim.py)
+        self.SCALE_IN = True  # и чуть вырастает (anim.py)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setProperty("window_root", True)  # фон окна из темы
@@ -62,6 +66,7 @@ class NotesWindow(QWidget):
         self.setWindowTitle(tr("Заметки"))
         self.setMinimumSize(420, 300)
         firstrun.apply_icon(self)
+        backdrop_view.attach_window_glass(self)   # стеклянный фон, если тема его просит
         self.build_ui()
         self.apply_font(settings.get("notes_font_size", 14))
         self.place_near(anchor, 530, 400)
@@ -91,6 +96,7 @@ class NotesWindow(QWidget):
         self.search.setPlaceholderText(tr("Поиск по названию и тексту"))
         self.search.textChanged.connect(self.on_search)
         self.list = QListWidget()
+        anim.smooth_scroll(self.list)
         self.list.itemClicked.connect(lambda item: self.select(item.data(TITLE_ROLE)))
         self.folder_label = QLabel("")
         self.folder_label.setWordWrap(True)
@@ -248,16 +254,35 @@ class NotesWindow(QWidget):
         self.sync_tabs()
 
     # --- панель форматирования (Markdown) ---
+    def toolbar_style(self):
+        text, hover = theme.color("text"), theme.color("ghost_hover")
+        return (f"QPushButton {{ background: transparent; border: none; border-radius: 5px; color: {text}; "
+                f"padding: 0 9px; min-height: 0; min-width: 0; font-size: 13px; }}"
+                f"QPushButton:hover {{ background-color: {hover}; }}"
+                f"QPushButton:pressed {{ background-color: {theme.color('nav_selected')}; }}")
+
+    def restyle(self):
+        """Тема сменилась: пересчитываем цвета того, что красится не через общий QSS (вкладки, панель, разметка текста)."""
+        style = self.toolbar_style()
+        for btn, extra in self.tool_buttons:
+            btn.setStyleSheet(style + (f"QPushButton {{ {extra} }}" if extra else ""))
+        for sep in self.tool_seps:
+            sep.setStyleSheet(f"background-color: {theme.color('entry_border')};")
+        self._tabs_signature = None  # вкладки перерисуются заново
+        self.draw_tabs()
+        self.apply_font(self.app_settings_font())
+        self.text.highlighter.rehighlight()
+
+    def app_settings_font(self):
+        return self.text.base_size_px()
+
     def build_toolbar(self):
         self.toolbar = QFrame()
         lay = QHBoxLayout(self.toolbar)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(2)
-        text, hover = theme.color("text"), theme.color("ghost_hover")
-        style = (f"QPushButton {{ background: transparent; border: none; border-radius: 5px; color: {text}; "
-                 f"padding: 0 9px; min-height: 0; min-width: 0; font-size: 13px; }}"
-                 f"QPushButton:hover {{ background-color: {hover}; }}"
-                 f"QPushButton:pressed {{ background-color: {theme.color('nav_selected')}; }}")
+        self.tool_buttons, self.tool_seps = [], []  # для restyle(): после смены темы их стиль пересчитывается
+        style = self.toolbar_style()
         spec = [
             ("H1", tr("Заголовок 1"), lambda: self.fmt_heading(1), "font-weight: bold;"),
             ("H2", tr("Заголовок 2"), lambda: self.fmt_heading(2), "font-weight: bold;"),
@@ -277,6 +302,7 @@ class NotesWindow(QWidget):
                 sep = QFrame()
                 sep.setFixedSize(1, 18)
                 sep.setStyleSheet(f"background-color: {theme.color('entry_border')};")
+                self.tool_seps.append(sep)
                 lay.addSpacing(5)
                 lay.addWidget(sep)
                 lay.addSpacing(5)
@@ -288,6 +314,7 @@ class NotesWindow(QWidget):
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # фокус остаётся в тексте, выделение не теряется
             btn.setStyleSheet(style + (f"QPushButton {{ {extra} }}" if extra else ""))
+            self.tool_buttons.append((btn, extra))
             btn.clicked.connect(lambda _=False, a=action: a())
             lay.addWidget(btn)
         lay.addStretch(1)
@@ -616,7 +643,9 @@ class NotesWindow(QWidget):
             return
         if self.save_now():
             sounds.play("note_select")
-            self.load(title)
+            if self.load(title) and anim.enabled("fx_notes"):
+                anim.fade_widget(self.title_entry, start=0.25)  # название и текст новой заметки проявляются
+                anim.fade_widget(self.text, start=0.25)
 
     def load(self, title):
         try:

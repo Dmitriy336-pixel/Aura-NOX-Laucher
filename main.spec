@@ -4,8 +4,8 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('icon.ico', '.')], # Вот эта строка добавляет иконку в сборку
-    hiddenimports=['PIL'],
+    datas=[('icon.ico', '.'), ('sounds', 'sounds')], # иконка и стандартный набор звуков (sounds/*.wav)
+    hiddenimports=['PIL', 'lang_en', 'lang_uk'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

@@ -1,6 +1,8 @@
-"""Безопасный калькулятор для команды «счёт»: разбирает выражение само, без eval."""
+"""Безопасный калькулятор для команды «счёт»: разбирает выражение само, без eval.
+Дополнительно: процентные выражения. Конвертация единиц живёт в converter.py (команда «конвертор»)."""
 import ast
 import operator
+import re
 from i18n import tr
 
 OPS = {
@@ -30,3 +32,40 @@ def calculate(text):
     if isinstance(result, float) and result.is_integer() and abs(result) < 1e15:
         result = int(result)
     return f"{result:.10g}" if isinstance(result, float) else str(result)
+
+
+def fmt(val):
+    """Красивый вывод числа: целое без точки, с 6 знаками иначе."""
+    if isinstance(val, float) and val.is_integer() and abs(val) < 1e15:
+        return str(int(val))
+    return f"{val:.6g}"
+
+
+# ── проценты ──────────────────────────────────────────────────────────────────
+_PERCENT_RE = re.compile(
+    r"^([+-]?\d[\d,.]*)\s*%\s+(?:от|of|від)\s+([+-]?\d[\d,.]*)$",
+    re.IGNORECASE,
+)
+_PERCENT_WHAT_RE = re.compile(
+    r"^([+-]?\d[\d,.]*)\s+(?:от|of|від)\s+([+-]?\d[\d,.]*)$",
+    re.IGNORECASE,
+)
+
+
+def _num(s):
+    return float(s.replace(" ", "").replace(",", "."))
+
+
+def try_percent(text):
+    """«30% от 200» -> '60'; «60 от 200» -> '30%'. Если текст не про проценты — None."""
+    t = text.strip()
+    m = _PERCENT_RE.match(t)
+    if m:
+        return fmt(_num(m.group(1)) / 100 * _num(m.group(2)))
+    m = _PERCENT_WHAT_RE.match(t)
+    if m:
+        total = _num(m.group(2))
+        if total == 0:
+            return None
+        return f"{fmt(_num(m.group(1)) / total * 100)}%"
+    return None

@@ -25,9 +25,13 @@
       "#0369a1",
       "#7dd3fc"
     ],
+    "active_text": [
+      "#ffffff",
+      "#DCE4EE"
+    ],
     "select_border": [
-      "#0284c7",
-      "#f43f5e"
+      "#4b9574",
+      "#ffffff"
     ],
     "ghost_text": [
       "#1e293b",
@@ -44,6 +48,10 @@
     "danger_hover": [
       "#dc2626",
       "#fb7185"
+    ],
+    "danger_text": [
+      "#ffffff",
+      "#ffffff"
     ],
     "window_bg": [
       "#f8fafc",
@@ -94,8 +102,8 @@
       "#38bdf8"
     ],
     "error": [
-      "#ef4444",
-      "#f43f5e"
+      "#c0392b",
+      "#e5766b"
     ],
     "entry_bg": [
       "#ffffff",
@@ -137,10 +145,6 @@
       "#cbd5e1",
       "#3b3b54"
     ],
-    "switch_knob": [
-      "#ffffff",
-      "#e2e8f0"
-    ],
     "slider_track": [
       "#cbd5e1",
       "#3b3b54"
@@ -154,56 +158,68 @@
       "#222233"
     ],
     "dropdown_text": [
-      "#090d16",
-      "#e2e8f0"
+      "#1a1a1a",
+      "#e5e5e5"
     ],
     "segmented_bg": [
-      "#cbd5e1",
-      "#12121c"
+      "#979DA2",
+      "#4a4a4a"
     ],
     "segmented_hover": [
-      "#94a3b8",
-      "#222233"
+      "#b2b2b2",
+      "#696969"
     ],
     "cmd_panel_bg": [
-      "#edf2f7",
-      "#12121c"
+      "#e0e0e0",
+      "#2b2b2b"
     ],
     "cmd_box_bg": [
-      "#ffffff",
-      "#0b0b12"
+      "#f2f2f2",
+      "#1f1f1f"
     ],
     "cmd_line": [
-      "#94a3b8",
-      "#2a2a3d"
+      "#b2b2b2",
+      "#525252"
     ],
     "tile_border": [
-      "#94a3b8",
-      "#3b3b54"
+      "#777777",
+      "#888888"
     ],
     "tile_select": [
-      "#0284c7",
-      "#38bdf8"
-    ],
-    "tile_text_light": [
-      "#ffffff",
+      "#1a1a1a",
       "#ffffff"
     ],
+    "tile_text_light": [
+      "#DCE4EE",
+      "#DCE4EE"
+    ],
     "tile_text_dark": [
-      "#090d16",
-      "#090d16"
+      "#1a1a1a",
+      "#1a1a1a"
     ],
     "caption": [
-      "#334155",
-      "#b8c2cc"
+      "#4c4c4c",
+      "#bfbfbf"
     ],
     "drag_source": [
-      "#d97706",
-      "#fbbf24"
+      "#f1c40f",
+      "#f1c40f"
     ],
     "drag_target": [
-      "#0284c7",
-      "#38bdf8"
+      "#1a1a1a",
+      "#ffffff"
+    ],
+    "success": [
+      "#2e9e5b",
+      "#58c987"
+    ],
+    "link": [
+      "#2f7fd8",
+      "#4a9eff"
+    ],
+    "pulse_ring": [
+      "#ffffff",
+      "#ffffff"
     ],
     "tooltip_bg": [
       "#090d16",
@@ -220,12 +236,15 @@
     "entry_radius": 6,
     "tile_radius": 8,
     "sidebar_radius": 6,
-    "texture_inset": 2
+    "texture_inset": 2,
+    "tile_gap": 8,
+    "select_width": 3,
+    "scrollbar_width": 14
   },
   "fonts": {
     "family": "Segoe UI",
-    "size": 13,
-    "icon_family": "Segoe UI Symbol"
+    "icon_family": "Segoe UI Symbol",
+    "size": 13
   },
   "tiles": {
     "palette": [
@@ -238,5 +257,6 @@
       "#10b981",
       "#f59e0b"
     ]
-  }
+  },
+  "auto_contrast": true
 }

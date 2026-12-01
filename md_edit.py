@@ -6,7 +6,7 @@ import re
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import (QColor, QDesktopServices, QFont, QSyntaxHighlighter, QTextCharFormat, QTextCursor)
-from PySide6.QtWidgets import QTextEdit
+from PySide6.QtWidgets import QApplication, QTextEdit
 
 import theme
 
@@ -139,8 +139,12 @@ class MarkdownEdit(QTextEdit):
         self.viewport().setMouseTracking(True)
         self.highlighter = MarkdownHighlighter(self.document())
 
+    def base_size_px(self):
+        return self.highlighter.base_px
+
     def set_base_size(self, px):
         font = QFont(self.font())
+        font.setFamily(theme.NOTES_FONT or QApplication.font().family())  # у темы может быть свой шрифт для заметок
         font.setPixelSize(int(px))
         self.setFont(font)
         self.highlighter.set_base(int(px), font.family())

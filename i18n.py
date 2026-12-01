@@ -51,3 +51,8 @@ def tr(text: str, **values) -> str:
         else:
             text = translated
     return text.format(**values) if values else text
+
+
+def pick(ru: str, en: str, uk: str = None) -> str:
+    """Слово для текущего языка: так подсказки команд показывают «вкл», «on» или «увімк» по языку интерфейса."""
+    return {"en": en, "uk": uk if uk is not None else en}.get(_lang, ru)

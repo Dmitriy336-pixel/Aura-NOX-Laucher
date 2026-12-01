@@ -1,6 +1,6 @@
 """Раздел «Темы» в настройках (PySide6): карточки тем (картинка и название), добавление и создание темы,
 перезапуск для применения."""
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QToolButton, QVBoxLayout, QWidget)
 
@@ -33,24 +33,37 @@ class ThemePage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.addWidget(label(
-            tr("Нажми на карточку, чтобы выбрать тему. «✓» отмечает ту, что включена сейчас. "
-               "Новая тема это папка в «themes»: скопируй её туда, добавь кнопкой «＋» или создай свою "
-               "(получится копия с полным списком цветов, шрифтов и скруглений, останется поправить нужное). "
-               "Выбранная тема применяется после перезапуска."), dim=True))
+            tr("Нажми на карточку, чтобы включить тему. «✓» отмечает ту, что включена сейчас. "
+               "Карандаш ✎ на карточке сразу открывает редактор этой темы."),
+            dim=True))
         self.grid = QGridLayout()
         self.grid.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         root.addLayout(self.grid)
 
-        self.restart_btn = button(tr("Перезапустить и применить"), self.app.restart_with_theme, width=260)
-        self.restart_btn.setEnabled(False)
-        root.addWidget(self.restart_btn, 0, Qt.AlignmentFlag.AlignLeft)
-        row = QHBoxLayout()
-        row.addWidget(button(tr("Создать свою"), self.create, width=140))
-        row.addWidget(button(tr("Папка тем"), self.open_folder, width=120))
-        row.addWidget(button(tr("Обновить"), self.refresh, width=110))
-        row.addStretch(1)
-        root.addLayout(row)
-        self.status = label("", dim=True)
+        actions = QGridLayout()
+        actions.setContentsMargins(0, 12, 0, 0)
+        actions.setHorizontalSpacing(16)
+        actions.setVerticalSpacing(10)
+        actions.setColumnStretch(0, 1)
+        items = [
+            (tr("Менеджер тем"), tr("Все темы списком: включить, редактировать, копировать, переименовать, удалить"), tr("Открыть"), self.open_manager),
+            (tr("Редактор выбранной темы"), tr("Цвета, формы, шрифты и текстуры с живым предпросмотром"), tr("Редактировать"), lambda: self.edit(self.selected)),
+            (tr("Создать свою тему"), tr("Копия стандартной со всеми цветами, дальше правишь в редакторе"), tr("Создать"), self.create),
+            (tr("Импорт темы"), tr("Подключить тему из zip-архива"), tr("Импорт…"), self.import_zip),
+            (tr("Экспорт темы"), tr("Сохранить выбранную тему в zip, чтобы поделиться"), tr("Экспорт…"), self.export_zip),
+            (tr("Папка тем"), tr("Открыть папку themes в проводнике"), tr("Открыть"), self.open_folder),
+            (tr("Перечитать с диска"), tr("Обновить список и заново прочитать включённую тему"), tr("Обновить"), self.refresh),
+        ]
+        for i, (title, desc, caption, callback) in enumerate(items):
+            text = QVBoxLayout()
+            text.setSpacing(0)
+            text.addWidget(label(title, bold=True))
+            text.addWidget(label(desc, dim=True, size=12))
+            actions.addLayout(text, i, 0)
+            actions.addWidget(button(caption, callback, width=150), i, 1)
+        root.addLayout(actions)
+        self.status = label(getattr(app, "theme_notice", ""), dim=True)  # итог прошлого действия: страница после смены темы строится заново
+        app.theme_notice = ""
         root.addWidget(self.status)
         self.render()
 
@@ -76,6 +89,14 @@ class ThemePage(QWidget):
         for i, (folder, title) in enumerate(themes):
             btn = self.card(("✓ " if folder == active else "") + short(title), theme_tools.preview(folder, PREVIEW))
             btn.clicked.connect(lambda _=False, f=folder: self.select(f))
+            pencil = QToolButton(btn)           # ✎ в углу карточки: открыть редактор этой темы
+            pencil.setText("✎")
+            pencil.setFixedSize(26, 26)
+            pencil.move(CARD_W - 30, 4)
+            pencil.setCursor(Qt.CursorShape.PointingHandCursor)
+            pencil.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            pencil.setToolTip(tr("Редактор темы"))
+            pencil.clicked.connect(lambda _=False, f=folder: self.edit(f))
             self.grid.addWidget(btn, i // COLUMNS, i % COLUMNS)
             self.cards[folder] = btn
         plus = self.card(tr("＋\nДобавить тему"))
@@ -95,21 +116,30 @@ class ThemePage(QWidget):
             else:
                 btn.setStyleSheet(base.replace("{w}", "0").replace("{c}", "transparent"))
 
+    def problems_text(self, folder):
+        """Замечания к теме (плохо читаемый текст, неверные значения): первые несколько строк для строки состояния."""
+        found = theme.problems(folder)
+        if not found:
+            return ""
+        shown = "\n".join("• " + line for line in found[:4])
+        more = tr("\n…и ещё {n}", n=len(found) - 4) if len(found) > 4 else ""
+        return tr("\nЗамечания к теме ({n}):\n", n=len(found)) + shown + more
+
     def title_of(self, folder):
         return next((t for f, t in theme.list_themes() if f == folder), folder)
 
     # --- действия ---
-    def select(self, folder):
+    def select(self, folder, notice=None):
+        """Включает тему сразу. Страницу настроек при этом перестраивают заново, поэтому включаем чуть позже,
+        когда текущий клик уже обработан, а итог оставляем для новой страницы в app.theme_notice."""
         sounds.play("theme_select")
-        self.selected = folder
-        self.app.set_theme(folder)
-        self.paint_selection()
         if folder == theme.current_name():
-            self.restart_btn.setEnabled(False)
             self.status.setText(tr("Эта тема уже включена."))
-        else:
-            self.restart_btn.setEnabled(True)
-            self.status.setText(tr('Выбрана «{v}». Нажми «Перезапустить и применить».', v=self.title_of(folder)))
+            return
+        self.selected = folder
+        self.paint_selection()
+        self.app.theme_notice = (notice or tr("Тема «{v}» включена.", v=self.title_of(folder))) + self.problems_text(folder)
+        QTimer.singleShot(0, lambda: self.app.apply_theme(folder))
 
     def add(self):
         src = QFileDialog.getExistingDirectory(self.window(), tr("Папка темы (в ней лежит theme.json)"))
@@ -133,15 +163,47 @@ class ThemePage(QWidget):
             return
         theme_tools.clear_previews()
         self.render()
-        self.select(name)
-        self.status.setText(tr(
-            'Тема создана: themes\\{name}. Открой в ней theme.json, поменяй нужное, затем «Обновить» и «Перезапустить».',
-            name=name))
+        self.select(name, tr(
+            'Тема создана и включена: themes\\{name}. Открой в ней theme.json, поменяй нужное и нажми «Обновить»: '
+            'изменения появятся сразу.', name=name))
 
-    def refresh(self):
+    def import_zip(self):
+        path, _ = QFileDialog.getOpenFileName(self.window(), tr("Тема из архива"), "", tr("Архив темы (*.zip)"))
+        if not path:
+            return
+        name, error = theme_tools.import_theme(path)
+        if error:
+            dialogs.error(self.window(), tr("Тема"), error)
+            return
         theme_tools.clear_previews()
         self.render()
-        self.status.setText(tr("Список обновлён."))
+        self.select(name, tr("Тема «{v}» импортирована и включена.", v=self.title_of(name)))
+
+    def export_zip(self):
+        folder = self.selected
+        path, _ = QFileDialog.getSaveFileName(self.window(), tr("Сохранить тему в архив"), folder + ".zip", tr("Архив темы (*.zip)"))
+        if not path:
+            return
+        error = theme_tools.export_theme(folder, path)
+        if error:
+            dialogs.error(self.window(), tr("Тема"), error)
+        else:
+            self.status.setText(tr("Тема «{v}» сохранена в архив.", v=self.title_of(folder)))
+
+    def edit(self, folder):
+        """Открывает редактор темы (для стандартной сначала предложит сделать копию)."""
+        from theme_editor import edit_theme
+        edit_theme(self.app, folder, self.window())
+
+    def open_manager(self):
+        from theme_manager import open_manager
+        open_manager(self.app)
+
+    def refresh(self):
+        """Обновить список тем и заново прочитать включённую тему с диска (правки theme.json видны сразу)."""
+        theme_tools.clear_previews()
+        self.app.theme_notice = tr("Список обновлён, тема перечитана с диска.") + self.problems_text(theme.current_name())
+        QTimer.singleShot(0, lambda: self.app.apply_theme(theme.current_name(), ask_recolor=False))
 
     def open_folder(self):
         try:

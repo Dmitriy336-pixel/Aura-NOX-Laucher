@@ -5,6 +5,8 @@ import os
 import subprocess
 import time
 
+from i18n import tr
+
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -103,7 +105,7 @@ def kill_by_name(name):
     """Завершить все процессы с этим именем. Возвращает (сколько_завершено, ошибка_или_None)."""
     name = name.strip()
     if not name:
-        return 0, "пустое имя"
+        return 0, tr("пустое имя")
     low = name.lower()
     variants = {low} if low.endswith(".exe") else {low, low + ".exe"}
     ps = _psutil()
@@ -122,14 +124,14 @@ def kill_by_name(name):
         if killed:
             return killed, None
         if denied:
-            return 0, f"нет прав завершить «{name}» (запусти лаунчер от имени администратора)"
-        return 0, f"процесс «{name}» не найден"
+            return 0, tr("нет прав завершить «{v}» (запусти лаунчер от имени администратора)", v=name)
+        return 0, tr("процесс «{v}» не найден", v=name)
     target = name if "." in name else name + ".exe"
     result = subprocess.run(["taskkill", "/F", "/IM", target], capture_output=True, text=True,
                             creationflags=NO_WINDOW)
     if result.returncode == 0:
         return 1, None
-    return 0, f"процесс «{name}» не найден или нет прав"
+    return 0, tr("процесс «{v}» не найден или нет прав", v=name)
 
 
 def kill_by_pid(pid):
@@ -143,6 +145,6 @@ def kill_by_pid(pid):
         ps.Process(pid).kill()
         return True, None
     except ps.NoSuchProcess:
-        return False, f"PID {pid} не найден"
+        return False, tr("PID {pid} не найден", pid=pid)
     except ps.AccessDenied:
-        return False, f"нет прав завершить PID {pid}"
+        return False, tr("нет прав завершить PID {pid}", pid=pid)

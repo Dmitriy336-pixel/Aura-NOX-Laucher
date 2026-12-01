@@ -10,15 +10,19 @@ import subprocess
 import sys
 import time
 
-from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QFileDialog, QHBoxLayout, QMainWindow,
                                QMenu, QVBoxLayout, QWidget)
 from shiboken6 import isValid
 
+import anim
 import autostart
+import backdrop_view
 import dialogs
 import icon_tools
 import launchers
+import perf_mode
+import playtime
 import powerplan
 import sounds
 import storage
@@ -33,6 +37,9 @@ from i18n import tr
 from notes_store import NoteStore, default_dir
 from sidebar import Sidebar
 from tile_grid import TileGrid, special_count
+
+FX_KEYS = ("fx_press", "fx_cascade", "fx_tile_move", "fx_pulse", "fx_bar_rise", "fx_shake", "fx_window_scale", "fx_pages", "fx_expand", "fx_notes",
+           "fx_theme_fade", "fx_theme_anims", "fx_smooth_scroll")  # отдельные эффекты (настройки «Анимации»)
 
 # какая настройка какую кнопку правой панели показывает
 SIDEBAR_BUTTONS = {"show_notes_btn": "notes", "show_lock_btn": "lock", "show_perf_btn": "perf"}
@@ -73,13 +80,19 @@ class ClickSounds(QObject):
 class App(QMainWindow):
     hotkey_signal = Signal(str)   # горячая клавиша приходит из другого потока: сигнал переносит вызов в главный
     show_requested = Signal()     # то же для сигнала от второго экземпляра
+    _wp_shown = None              # окно на виду (None: ещё не знаем); по его смене меняются случайные обои
 
     def __init__(self, settings=None, start_hidden=False):
         super().__init__()
         self.setWindowTitle(APP_NAME)
         self.settings = settings if settings is not None else storage.load_settings()
         sounds.init(self.settings)  # тот же словарь: переключатель и громкость действуют сразу
+        anim.set_mode(self.settings.get("animations", "normal"))
+        for key in FX_KEYS:
+            anim.set_effect(key, self.settings.get(key, True))
+        self.FADE_IN = True  # главное окно появляется плавно (anim.py)
         qapp = QApplication.instance()
+        anim.install(qapp)
         qapp.setQuitOnLastWindowClosed(False)  # в фоновом режиме главное окно спрятано, а процесс живёт
         self._click_sounds = ClickSounds(self)
         qapp.installEventFilter(self._click_sounds)
@@ -109,6 +122,17 @@ class App(QMainWindow):
         self.sidebar_index = 0  # выбранная кнопка на панели
         self.settings_window = None
         self.notes_window = None
+        self.perf_window = None
+        self._perf_suppress = False       # человек выключил режим сам: автоматически не включаем, пока игра идёт
+        self._perf_auto_started = False   # режим включила игра, значит, и выключить его должна она
+        self._perf_boosted = set()        # PID игр, которым приоритет уже поднят
+        self._perf_game_seen = False      # пока режим включён, игра из списка уже была запущена (значит, её закрытие = конец игры)
+        self._perf_misses = 0             # сколько проверок подряд игр не нашли (чтобы не выключать из-за мгновенного перезапуска игры)
+        self._perf_expect_until = 0.0     # до этого момента (monotonic) ждём, что игра, запущенная кнопкой «Играть», появится
+        self.summary_window = None        # окно итога при выключении режима (perf_summary.py)
+        self.toast = None                 # короткая плашка у экрана, когда режим переключён горячей клавишей
+        self.playtime = playtime.Tracker(self.settings)   # время в играх из библиотеки
+        self._playtime_saved = 0.0        # когда (monotonic) время в играх записано на диск в последний раз
         self.command_bar = None  # сама панель создаётся при первом вызове
 
         self.resize_timer = QTimer(self)
@@ -119,13 +143,23 @@ class App(QMainWindow):
         self.render_timer.timeout.connect(self.render)
 
         # поток горячих клавиш зовёт нас из другого потока: сигнал доставит вызов в главный
+        self.perf_timer = QTimer(self)  # автовключение режима вместе с игрой
+        self.perf_timer.setInterval(4000)
+        self.perf_timer.timeout.connect(self.perf_watch)
+        self.perf_timer.start()
+        self.playtime_timer = QTimer(self)  # считаем, сколько времени игры из библиотеки были запущены
+        self.playtime_timer.setInterval(10000)
+        self.playtime_timer.timeout.connect(self.playtime_tick)
+        self.playtime_timer.start()
         self.hotkey_signal.connect(self.on_hotkey)
         self.show_requested.connect(self.show_window)
         self.hotkey = HotkeyListener(lambda name: self.hotkey_signal.emit(name))
         self.registry = build_registry(self)  # команды командной строки
 
         # две колонки: сетка плиток | узкая правая панель
-        central = QWidget()
+        self.backdrop = backdrop_view.Backdrop(self)   # обои и стекло темы под плитками и на панели
+        self.backdrop.rotation_due.connect(self.on_rotation_due)   # обои «по времени суток»: пора сменить картинку
+        central = backdrop_view.BackdropHost(self.backdrop)
         self.setCentralWidget(central)
         row = QHBoxLayout(central)
         row.setContentsMargins(0, 0, 0, 0)
@@ -133,13 +167,14 @@ class App(QMainWindow):
 
         self.sidebar = Sidebar(
             central, on_settings=self.open_settings, on_command=self.toggle_command_bar,
-            on_perf=self.toggle_performance, on_notes=self.open_notes, on_lock=self.toggle_tile_lock,
+            on_perf=self.open_performance, on_notes=self.open_notes, on_lock=self.toggle_tile_lock,
             width=self.settings["sidebar_width"],
         )
         self.sidebar.set_lock_active(self.tiles_locked())
         for setting, name in SIDEBAR_BUTTONS.items():  # какие кнопки панели показывать
             self.sidebar.set_button_visible(name, self.settings[setting])
         self.sidebar.set_perf_active(self.performance_is_on())  # кнопка сразу показывает текущее состояние
+        self.sidebar.set_backdrop(self.backdrop)
 
         self.tile_grid = TileGrid(
             None, on_add=self.add_tile, on_run=self.run_tile, on_menu=self.show_menu,
@@ -153,11 +188,13 @@ class App(QMainWindow):
         row.addWidget(self.sidebar)
 
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.refresh_backdrop(grab=not (start_hidden and self.settings["background_mode"]))   # окно ещё не показано: снимок чистый
         self.render()
         self.apply_hotkeys()
         if start_hidden and self.settings["background_mode"]:
             self.hide()
         else:
+            self.tile_grid.play_cascade()  # плитки появляются каскадом (до show: иначе на миг мелькнут целиком)
             self.show()
             self.setFocus()
 
@@ -172,11 +209,12 @@ class App(QMainWindow):
         QApplication.clipboard().setText(text)
 
     # --- отрисовка и изменение размера ---
-    def render(self):
+    def render(self, animate=False):
+        """animate=True: плитки добавили, удалили или переставили, и сетка перестраивается плавно."""
         self.selected = max(0, min(self.selected, self.last_pos()))  # служебных плиток могло стать меньше/больше
-        grid_width = self.win_w - self.settings["sidebar_width"]
+        grid_width = self.win_w - self.settings["sidebar_width"] - self.sidebar.edge_gap()
         selected = self.selected if self.zone == "grid" else None  # рамка только в активной зоне
-        self.tile_grid.render(self.tiles, grid_width, selected, self.settings)
+        self.tile_grid.render(self.tiles, grid_width, selected, self.settings, animate=animate)
 
     def render_later(self):
         """Перерисовывает плитки не сразу, а когда правки прекратятся: серия правок даёт одну перерисовку."""
@@ -232,14 +270,14 @@ class App(QMainWindow):
         for name, path in chosen:
             self.new_tile(name, os.path.normpath(path))
         self.selected = self.last_pos()
-        self.render()
+        self.render(animate=True)
 
     def add_tile_path(self, path):
         """Плитка для готового пути (из командной строки). Возвращает название плитки."""
         clean = path.rstrip("\\/")
         name = os.path.basename(clean) if os.path.isdir(path) else os.path.splitext(os.path.basename(clean))[0]
         tile = self.new_tile(name or path, path)
-        self.render()
+        self.render(animate=True)
         return tile["name"]
 
     def run_tile(self, tile):
@@ -264,7 +302,7 @@ class App(QMainWindow):
         tile_icons.remove_if_unused(icon, self.tiles)  # файл иконки больше не нужен
         storage.save_tiles(self.tiles)
         self.selected = min(self.selected, self.last_pos())
-        self.render()
+        self.render(animate=True)
 
     def change_icon(self, index):
         path, _ = QFileDialog.getOpenFileName(
@@ -319,7 +357,7 @@ class App(QMainWindow):
         sounds.play("tile_move")
         storage.save_tiles(self.tiles)
         self.selected = dst + self.specials()  # выбор остаётся на перенесённой плитке
-        self.render()
+        self.render(animate=True)
 
     def on_ctrl_arrow(self, dx, dy):
         """Ctrl+стрелки: передвинуть выбранную плитку на соседнее место."""
@@ -379,10 +417,10 @@ class App(QMainWindow):
         storage.save_settings(self.settings)
         self.render()
 
-    def restart_with_theme(self):
-        """Перезапуск для новой темы; если тема сменилась, спрашиваем про перекраску плиток под её палитру."""
-        name = self.settings.get("theme_name", "default")
-        if self.tiles and name != theme.current_name() and dialogs.ask(
+    def apply_theme(self, name, ask_recolor=True):
+        """Включает тему сразу, без перезапуска: старый вид растворяется в новом. Если тема сменилась,
+        спрашиваем про перекраску плиток под её палитру. name == текущая тема: просто перечитать её с диска."""
+        if ask_recolor and self.tiles and name != theme.current_name() and dialogs.ask(
                 self.settings_window if alive(self.settings_window) else self, tr("Новая тема"),
                 tr("Перекрасить все плитки цветами из новой темы?\nЕсли «Нет», плитки останутся как есть.")):
             colors = theme.load(name)[2]
@@ -390,8 +428,107 @@ class App(QMainWindow):
                 tile["color"] = colors[i % len(colors)]
             storage.save_tiles(self.tiles)
             self.settings["tile_fill_color"] = None  # теперь цвета снова по палитре (новой) темы
-            storage.save_settings(self.settings)
-        self.restart()
+        self.settings["theme_name"] = name
+        storage.save_settings(self.settings)
+        veils = anim.veil_windows()
+        theme.apply(name=name)
+        self.refresh_theme_views()
+        anim.fade_veils(veils)
+
+    def refresh_backdrop(self, grab=False, prebuild=False):
+        """Обои и стекло главного окна по включённой теме. grab: снять рабочий стол под окном (нужно стеклу без обоев).
+        prebuild: сразу посчитать картинки под размер окна (когда его не видно или оно закрыто снимком)."""
+        self.backdrop.configure(prebuild=prebuild)
+        if grab and self.backdrop.needs_snapshot():
+            self.grab_desktop()
+        self.tile_grid.set_transparent(self.backdrop.main_active())
+        self.sidebar.restyle()
+        self.centralWidget().update()
+
+    # --- смена обоев ---
+    def swap_wallpaper(self, animate=False, reroll=False):
+        """Показывает другие обои из набора темы. reroll: сначала выбрать другую случайную картинку (если выбирать не из
+        чего, ничего не делаем). animate: если окно на виду, старая картинка плавно растворяется в новой (снимок окна,
+        как при смене светлой и тёмной темы); иначе картинки считаются сразу, чтобы на показе окна не было задержки."""
+        if reroll and not self.backdrop.reroll():
+            return
+        veils = anim.veil_windows() if animate and self.isVisible() and not self.isMinimized() else []
+        self.refresh_backdrop(prebuild=True)
+        anim.fade_veils(veils, anim.WALLPAPER_MS)
+
+    def on_rotation_due(self):
+        """Наступило время сменить обои «по времени суток»."""
+        self.swap_wallpaper(animate=True)
+
+    def sync_wallpaper(self, shown):
+        """Окно показали, спрятали или свернули. Если тема меняет случайные обои на показе или на закрытии, меняем их тут,
+        пока окна не видно: при показе до первой отрисовки, при закрытии сразу после того, как оно скрылось."""
+        was, self._wp_shown = self._wp_shown, shown
+        if was is None or was == shown or QApplication.closingDown():
+            return
+        when = "show" if shown else "hide"
+        if not self.backdrop.wants_rotation(when):
+            return
+        if shown:
+            self.rotate_quietly()
+        else:
+            QTimer.singleShot(150, self.rotate_after_hide)   # даём окну спрятаться, потом считаем
+
+    def rotate_after_hide(self):
+        if self._wp_shown is False:   # за это время окно могли открыть снова: тогда уже поздно
+            self.rotate_quietly()
+
+    def rotate_quietly(self):
+        try:
+            self.swap_wallpaper(reroll=True)
+        except Exception:
+            pass   # смена обоев не повод ронять лаунчер: останутся прежние
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.sync_wallpaper(not self.isMinimized())
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.sync_wallpaper(False)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self.sync_wallpaper(self.isVisible() and not self.isMinimized())
+
+    def grab_desktop(self):
+        """Снимок экрана для стекла. Окно в этот момент не должно быть видно: если оно на экране, его на миг делаем
+        прозрачным. Любая неудача: стекла не будет, окно останется обычным."""
+        try:
+            screen = self.screen() or QApplication.primaryScreen()
+            shown = self.isVisible() and not self.isMinimized()
+            if shown:
+                self.setWindowOpacity(0.0)
+                QApplication.processEvents()
+                QThread.msleep(90)   # пока система перерисует экран без нашего окна
+            try:
+                shot = screen.grabWindow(0)
+            finally:
+                if shown:
+                    self.setWindowOpacity(1.0)
+            if not shot.isNull():
+                self.backdrop.set_snapshot(shot, screen.geometry())
+        except Exception:
+            pass
+
+    def refresh_theme_views(self):
+        """Перекрашивает всё, что уже нарисовано: плитки, панель, командную строку, заметки и настройки."""
+        self.refresh_backdrop(grab=self.isVisible() and not self.isMinimized())
+        self.render()
+        self.sidebar.apply_textures()
+        if self.zone == "sidebar":
+            self.sidebar.select(self.sidebar_index)
+        if self.command_bar is not None:
+            self.command_bar.apply_colors()
+        if alive(self.notes_window):
+            self.notes_window.restyle()
+        self.refresh_settings_window()
 
     # --- клавиатура ---
     def event(self, e):
@@ -435,7 +572,7 @@ class App(QMainWindow):
         if new != self.selected:
             sounds.play("select")
         self.selected = new
-        self.tile_grid.select(self.selected)
+        self.tile_grid.select(self.selected, animate=True)  # рамка плавно едет к новой плитке
 
     def on_tab(self):
         """Tab переносит рамку выбора между плитками и правой панелью."""
@@ -518,6 +655,8 @@ class App(QMainWindow):
             wanted["command"] = self.settings["hotkey_command"]  # вызов командной строки
         if self.settings.get("notes_hotkey", True):
             wanted["notes"] = self.settings["hotkey_notes"]      # открыть заметки
+        if self.settings.get("perf_hotkey", True):
+            wanted["perf"] = self.settings["hotkey_perf"]        # включить и выключить режим производительности
         failed = self.hotkey.start(wanted)
 
         title = tr("Горячая клавиша")
@@ -537,6 +676,11 @@ class App(QMainWindow):
                 'Не удалось занять {hotkey_notes}: комбинацию уже использует другая программа.',
                 hotkey_notes=self.settings['hotkey_notes']))
             self.settings["notes_hotkey"] = False
+        if "perf" in failed:
+            dialogs.warning(self, title, tr(
+                'Не удалось занять {hotkey_perf}: комбинацию уже использует другая программа.',
+                hotkey_perf=self.settings['hotkey_perf']))
+            self.settings["perf_hotkey"] = False
         if failed:
             storage.save_settings(self.settings)
             self.refresh_settings_window()
@@ -554,6 +698,8 @@ class App(QMainWindow):
             self.toggle_command_bar()
         elif name == "notes":
             self.open_notes()
+        elif name == "perf":
+            self.perf_hotkey()
 
     def toggle_command_bar(self):
         from command_bar import CommandBar
@@ -574,41 +720,275 @@ class App(QMainWindow):
         if self.command_bar is not None:
             self.command_bar.registry = self.registry
 
-    # --- режим высокой производительности ---
+    # --- режим производительности (игровой) ---
     def performance_is_on(self):
-        scheme = self.settings.get("perf_scheme", "")
+        if "perf_on" in self.settings:
+            return bool(self.settings["perf_on"])
+        scheme = self.settings.get("perf_scheme", "")  # настройки старой версии: режим был только схемой питания
         return bool(scheme) and powerplan.active_scheme() == scheme
 
-    def toggle_performance(self, want=None):
-        """Включить (True), выключить (False) или переключить (None) режим высокой производительности.
-        Меняет схему электропитания Windows и помнит прежнюю, чтобы вернуть её при выключении.
-        Возвращает (текст, ошибка)."""
+    def toggle_performance(self, want=None, power_only=False, source="user"):
+        """Включить (True), выключить (False) или переключить (None) режим производительности.
+        Что именно он делает, настраивается в окне режима (кнопка ⚡): схема питания, уведомления, закрытие
+        программ, приоритет игр. power_only=True: только схема питания (так включают режимы «работа» и «кино»).
+        source: "user" (человек: при неудаче покажем окно с ошибкой) или "auto" (запустилась игра: без окон).
+        Всё, что режим изменил, запоминается, чтобы вернуть при выключении. Возвращает (текст, ошибка)."""
         is_on = self.performance_is_on()
         if want is None:
             want = not is_on
         if want == is_on:
             return (tr("Режим высокой производительности уже включён") if want
                     else tr("Режим высокой производительности уже выключен")), False
+        s = self.settings
 
         if want:
-            previous = powerplan.active_scheme()
-            scheme = powerplan.enable_performance(self.settings.get("perf_scheme") or None)
-            if scheme is None:
-                message = tr("Не удалось включить: в системе недоступна схема высокой производительности")
-                dialogs.warning(self, tr("Режим производительности"), message)
+            use_power = True if power_only else bool(s.get("perf_power", True))
+            use_dnd = False if power_only else bool(s.get("perf_dnd", False))
+            kill = [] if power_only else list(s.get("perf_kill") or [])
+            games = [] if power_only else list(s.get("perf_games") or [])
+            if not (use_power or use_dnd or kill or games):
+                message = tr("В режиме ничего не выбрано: открой его окно (кнопка ⚡) и отметь, что включать")
                 return message, True
-            if previous == scheme:  # высокая производительность уже стояла, возвращаться будем к обычной
-                previous = powerplan.BALANCED
-            self.settings["perf_prev"] = previous or powerplan.BALANCED
-            self.settings["perf_scheme"] = scheme
-            text = tr("Режим высокой производительности включён")
+
+            applied, notes = {}, []
+            self.playtime_tick()   # время игр до включения режима: по разнице узнаем, сколько сыграно за сессию
+            session = {} if power_only else {
+                "started": time.time(), "closed": [], "failed": [], "power": False, "dnd": False,
+                "play0": playtime.totals_snapshot(s, [playtime.game_key(g) for g in s.get("perf_library") or []])}
+            if use_power:
+                previous = powerplan.active_scheme()
+                scheme = powerplan.enable_performance(s.get("perf_scheme") or None)
+                if scheme is None:
+                    message = tr("Не удалось включить: в системе недоступна схема высокой производительности")
+                    if power_only or not (use_dnd or kill or games):  # больше нечего включать
+                        if source == "user":
+                            dialogs.warning(self, tr("Режим производительности"), message)
+                        return message, True
+                    notes.append(tr("схема питания не включилась"))
+                else:
+                    if previous == scheme:  # высокая производительность уже стояла, возвращаться будем к обычной
+                        previous = powerplan.BALANCED
+                    s["perf_prev"] = previous or powerplan.BALANCED
+                    s["perf_scheme"] = scheme
+                    applied["power"] = True
+                    session["power"] = True
+                    notes.append(tr("высокая производительность"))
+            if use_dnd:
+                before = perf_mode.notifications_get()
+                if before is not None and perf_mode.notifications_set(0):
+                    applied["dnd_prev"] = before
+                    session["dnd"] = True
+                    notes.append(tr("уведомления выключены"))
+                else:
+                    notes.append(tr("уведомления выключить не удалось"))
+            if kill:
+                closed, failed, apps = perf_mode.close_programs(kill)
+                session["closed"] = apps    # запоминаем, что закрыли: после выключения предложим вернуть
+                session["failed"] = failed
+                if closed:
+                    notes.append(tr("закрыто процессов: {n}", n=closed))
+                if failed:
+                    notes.append(tr("не удалось закрыть: {v}", v=", ".join(failed)))
+            if games and s.get("perf_priority", True):
+                boosted = perf_mode.boost_priority(games, self._perf_boosted)
+                if boosted:
+                    notes.append(tr("приоритет игр поднят"))
+
+            s["perf_on"] = True
+            s["perf_applied"] = applied
+            s["perf_session"] = {} if power_only else session   # режимы «работа» и «кино» итога не показывают
+            if power_only:
+                text = tr("Режим высокой производительности включён")
+            else:
+                text = tr("Режим производительности включён")
+                if notes:
+                    text += ": " + ", ".join(notes)
         else:
-            powerplan.set_active(self.settings.get("perf_prev") or powerplan.BALANCED)
-            text = tr("Режим высокой производительности выключен, схема питания возвращена")
-        storage.save_settings(self.settings)
+            self.playtime_tick()
+            applied = s.get("perf_applied")
+            if applied is None:  # включено старой версией: была только схема питания
+                applied = {"power": True}
+            session = s.get("perf_session") or {}
+            summary = self.make_perf_summary(session, len(self._perf_boosted)) if session else None
+            if applied.get("power"):
+                powerplan.set_active(s.get("perf_prev") or powerplan.BALANCED)
+            if "dnd_prev" in applied:
+                perf_mode.notifications_set(applied["dnd_prev"])
+            only_power = set(applied) <= {"power"}
+            s["perf_on"] = False
+            s["perf_applied"] = {}
+            s["perf_session"] = {}
+            self._perf_boosted.clear()
+            self._perf_game_seen = False
+            self._perf_auto_started = False
+            self._perf_expect_until = 0.0
+            self._perf_misses = 0
+            if source == "user":
+                self._perf_suppress = True  # человек выключил сам: пока игра не закроется, автоматически не включаем
+            if not applied and session:   # включали ради закрытия программ или приоритета: возвращать было нечего
+                text = tr("Режим производительности выключен")
+            else:
+                text = (tr("Режим высокой производительности выключен, схема питания возвращена") if only_power
+                        else tr("Режим производительности выключен, схема питания и уведомления возвращены"))
+        storage.save_settings(s)
         self.sidebar.set_perf_active(want)
+        if alive(self.perf_window):
+            self.perf_window.refresh()
         sounds.play("perf_on" if want else "perf_off")
+        if not want and summary is not None:
+            self.show_perf_summary(summary)
         return text, False
+
+    def make_perf_summary(self, session, boosted):
+        """Что режим сделал за сессию: для окна итога (perf_summary.py)."""
+        s = self.settings
+        started = float(session.get("started") or 0)
+        play0 = session.get("play0") or {}
+        games = []
+        for game in s.get("perf_library") or []:
+            key = playtime.game_key(game)
+            seconds = playtime.total(s, key) - float(play0.get(key, 0))
+            if seconds >= 30:
+                games.append((game.get("name") or key, seconds))
+        games.sort(key=lambda item: -item[1])
+        return {"duration": max(0.0, time.time() - started) if started else 0.0,
+                "power": bool(session.get("power")), "dnd": bool(session.get("dnd")),
+                "closed": list(session.get("closed") or []), "failed": list(session.get("failed") or []),
+                "boosted": boosted, "games": games}
+
+    def show_perf_summary(self, summary):
+        """Окно итога после выключения режима: что вернулось, сколько проработал, какие программы закрыты и можно ли
+        их вернуть. Без закрытых программ и при выключенном «итоге» окно не нужно."""
+        show_summary = bool(self.settings.get("perf_summary", True))
+        if not summary["closed"] and not show_summary:
+            return
+        try:
+            from perf_summary import SummaryWindow
+            if alive(self.summary_window):
+                self.summary_window.close()
+            self.summary_window = SummaryWindow(self, summary, show_summary)
+            self.summary_window.show_centered()
+        except Exception:  # noqa: BLE001  итог не должен мешать выключению режима
+            pass
+
+    def perf_hotkey(self):
+        """Горячая клавиша режима: переключает его, не открывая окно, и коротко говорит, что получилось."""
+        text, error = self.toggle_performance(None)
+        on = self.performance_is_on()
+        try:
+            from perf_summary import Toast
+            if self.toast is None or not alive(self.toast):
+                self.toast = Toast()
+            if error:
+                self.toast.show_text(tr("Режим производительности"), text, ok=False)
+            elif on:
+                self.toast.show_text(tr("Режим производительности включён"), text.partition(": ")[2], ok=True)
+            else:
+                self.toast.show_text(tr("Режим производительности выключен"), "", ok=True)
+        except Exception:  # noqa: BLE001  плашка нужна для удобства, режим уже переключён
+            pass
+        self.perf_notice(text)
+
+    def playtime_tick(self):
+        """Раз в несколько секунд: игры из библиотеки, которые сейчас запущены, получают прошедшее время."""
+        games = self.settings.get("perf_library") or []
+        if not games:
+            self.playtime.reset_clock()
+            return
+        try:
+            running = perf_mode.running_names(perf_mode.library_names(games))
+        except Exception:  # noqa: BLE001  не вышло опросить процессы: этот замер пропускаем
+            self.playtime.reset_clock()
+            return
+        keys = [playtime.game_key(g) for g in games if perf_mode.is_game_running(g, running)]
+        self.playtime.tick(keys)
+        # на диск пишем не чаще раза в минуту, а когда игра закрылась, сразу
+        if self.playtime.dirty and (not keys or time.monotonic() - self._playtime_saved > 60):
+            self.save_playtime()
+
+    def save_playtime(self):
+        self._playtime_saved = time.monotonic()
+        self.playtime.dirty = False
+        try:
+            storage.save_settings(self.settings)
+        except OSError:
+            self.playtime.dirty = True
+
+    def open_performance(self):
+        """Окно режима производительности (кнопка ⚡ на панели)."""
+        from perf_window import PerformanceWindow
+        if alive(self.perf_window):
+            self.perf_window.bring_to_front()
+            return
+        sounds.play("settings_open")
+        self.perf_window = PerformanceWindow(self)
+        self.perf_window.destroyed.connect(lambda *_: sounds.play("settings_close"))
+        self.perf_window.show()
+
+    def perf_expect_game(self, seconds=90):
+        """Игру запустили из окна режима: ждём её процесс до этого срока. Не появился (запуск не удался), значит, режим зря включён."""
+        self._perf_expect_until = time.monotonic() + seconds
+
+    def perf_watch(self):
+        """Раз в несколько секунд следим за играми из списка.
+        • включено автовключение, игра запущена, режим выключен: включаем;
+        • режим включён и все игры закрылись: выключаем (кто бы режим ни включил: игра, кнопка, «Играть» или команда).
+        Выключаем, только если игра за это время успела появиться, чтобы не гасить режим, который включили без игры."""
+        s = self.settings
+        games = s.get("perf_games") or []
+        if not games:
+            return
+        auto_on = bool(s.get("perf_auto"))
+        auto_off = bool(s.get("perf_auto_off", True))
+        is_on = self.performance_is_on()
+        if not (auto_on or (auto_off and is_on)):
+            return
+        try:
+            running = perf_mode.running_names(games)
+        except Exception:
+            return
+        if running:
+            self._perf_misses = 0
+            if not is_on:
+                if auto_on and not self._perf_suppress:
+                    self._perf_auto_started = True
+                    _text, error = self.toggle_performance(True, source="auto")
+                    if error:
+                        self._perf_suppress = True  # не пытаемся каждые несколько секунд заново
+                    else:
+                        self._perf_game_seen = True
+            else:
+                self._perf_game_seen = True
+                self._perf_expect_until = 0.0
+                if s.get("perf_priority", True):
+                    perf_mode.boost_priority(games, self._perf_boosted)
+            return
+        # ни одной игры из списка не запущено
+        self._perf_suppress = False
+        self._perf_boosted.clear()
+        if not is_on:
+            self._perf_game_seen = False
+            self._perf_auto_started = False
+            self._perf_misses = 0
+            return
+        self._perf_misses += 1
+        waiting = time.monotonic() < self._perf_expect_until   # только что нажали «Играть»: игра ещё грузится
+        finished = self._perf_game_seen or self._perf_auto_started or (self._perf_expect_until and not waiting)
+        if auto_off and finished and not waiting and self._perf_misses >= 2:
+            self._perf_game_seen = False
+            self._perf_auto_started = False
+            self._perf_expect_until = 0.0
+            self._perf_misses = 0
+            text, _error = self.toggle_performance(False, source="auto")
+            self.perf_notice(text)
+
+    def perf_notice(self, text):
+        """Короткая подсказка в окне режима, если оно открыто (в командную строку и на экран ничего не всплывает)."""
+        if alive(self.perf_window):
+            try:
+                self.perf_window.say(text)
+            except Exception:
+                pass
 
     def hide_window(self):
         """Спрятать лаунчер: в фоновом режиме совсем, иначе свернуть."""
@@ -623,6 +1003,10 @@ class App(QMainWindow):
 
     def show_window(self):
         sounds.play("window_show")
+        if self.backdrop.needs_snapshot() and (not self.isVisible() or self.isMinimized()):
+            self.grab_desktop()   # свежий снимок стола: стекло показывает то, что под окном сейчас
+        if not self.isVisible():  # из фонового режима: плитки появляются каскадом, как при запуске
+            self.tile_grid.play_cascade()
         self.setWindowState((self.windowState() & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive)
         self.show()
         self.raise_()
@@ -660,6 +1044,8 @@ class App(QMainWindow):
             self.quit_app()
 
     def quit_app(self):
+        if self.playtime.dirty:
+            self.save_playtime()
         if alive(self.notes_window):
             self.notes_window.save_now()  # не теряем то, что набрано в последние мгновения
         self.hotkey.stop()
@@ -728,11 +1114,6 @@ class App(QMainWindow):
             self.notes_window.apply_settings()
 
     # --- настройки ---
-    def set_theme(self, name):
-        """Запомнить выбранную тему (папку в themes). Включится после перезапуска."""
-        self.settings["theme_name"] = name
-        storage.save_settings(self.settings)
-
     def restart(self):
         """Запустить лаунчер заново и закрыть этот экземпляр (так включается выбранная тема)."""
         if getattr(sys, "frozen", False):
@@ -779,11 +1160,18 @@ class App(QMainWindow):
                 storage.save_settings(self.settings)
                 self.refresh_settings_window()
         elif key in ("background_mode", "command_line", "hotkey_summon", "hotkey_command",
-                     "notes_hotkey", "hotkey_notes"):
+                     "notes_hotkey", "hotkey_notes", "perf_hotkey", "hotkey_perf"):
             self.apply_hotkeys()
         elif key in ("command_blur", "command_blur_strength", "command_blur_dim", "command_blur_fade"):
             if self.command_bar is not None:
                 self.command_bar.apply_blur_settings(self.settings)
+        elif key == "perf_frame":
+            if alive(self.perf_window):
+                self.perf_window.apply_frame()
+        elif key == "animations":
+            anim.set_mode(value)
+        elif key in FX_KEYS:
+            anim.set_effect(key, bool(value))
         elif key in ("columns", "max_tile_size", "tile_icon_size", "tile_label", "tile_show_key"):
             self.render()
         elif key == "add_tile_mode":
@@ -805,12 +1193,10 @@ class App(QMainWindow):
                 # не сразу: окно настроек ещё дорабатывает это нажатие и не должно оказаться уже уничтоженным
                 QTimer.singleShot(150, self.restart)
         elif key == "theme_mode":
+            veils = anim.veil_windows()  # снимки окон со старой темой: они растворятся поверх новой
             theme.apply(mode=value)  # QSS пересобирается и применяется сразу, без перезапуска
-            self.render()
-            self.sidebar.apply_textures()
-            if self.zone == "sidebar":
-                self.sidebar.select(self.sidebar_index)
-            self.refresh_settings_window()
+            self.refresh_theme_views()
+            anim.fade_veils(veils)
         elif key in SIDEBAR_BUTTONS:
             self.sidebar.set_button_visible(SIDEBAR_BUTTONS[key], value)
             self.sidebar_index = min(self.sidebar_index, len(self.sidebar.buttons) - 1)

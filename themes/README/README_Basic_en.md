@@ -36,3 +36,7 @@ Images (png or webp, preferably square, 128x128+, with transparency)
   sidebar_settings.png                  settings button
   You can provide separate images for light and dark themes: plus_light.png and plus_dark.png.
   If no image is provided, a standard icon is used.
+
+MORE
+  A theme can also have a wallpaper (wallpaper.png), a glass effect for panels, a 3D look of tiles and buttons and its own animations.
+  The easiest way to set them is the theme editor: Settings -> Themes -> theme manager. The full list of keys is in README_Pro.

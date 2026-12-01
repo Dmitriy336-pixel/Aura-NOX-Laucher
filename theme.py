@@ -12,6 +12,10 @@ apply(name, mode, app) генерирует QSS и применяет его к 
 """
 
 import json
+import anim
+import backdrop
+import surface
+from i18n import tr
 import os
 import re
 
@@ -42,16 +46,19 @@ COLORS = {
     "button_border":     ("#3E454A", "#949A9F"),
     "active":            ("#a8660a", "#27ae60"),
     "active_hover":      ("#8a5408", "#219653"),
+    "active_text":       ("#ffffff", "#DCE4EE"),   # текст на включённой кнопке (раньше был общий button_text)
     "select_border":     ("#4b9574", "#ffffff"),
     "ghost_text":        ("#1a1a1a", "#e5e5e5"),
     "ghost_hover":       ("#cccccc", "#474747"),
     "danger":            ("#7b2d26", "#7b2d26"),
     "danger_hover":      ("#a03a30", "#a03a30"),
+    "danger_text":       ("#ffffff", "#ffffff"),   # текст на красной кнопке
     # окна и панели
     "window_bg":         ("#ebebeb", "#242424"),
     "panel_bg":          ("#dbdbdb", "#2b2b2b"),
     "panel_top_bg":      ("#cfcfcf", "#333333"),
-    "card_bg":           ("#dbdbdb", "#363636"),
+    "glass_tint":        ("#dbdbdb", "#2b2b2b"),   # оттенок стеклянной панели; в старых темах повторяет panel_bg
+    "card_bg":          ("#dbdbdb", "#363636"),
     "card_hover":        ("#c7c7c7", "#4a4a4a"),
     "nav_selected":      ("#bfbfbf", "#404040"),
     "select_bg":         ("#cfe3f6", "#2b3f55"),
@@ -92,10 +99,34 @@ COLORS = {
     "caption":           ("#4c4c4c", "#bfbfbf"),
     "drag_source":       ("#f1c40f", "#f1c40f"),
     "drag_target":       ("#1a1a1a", "#ffffff"),
+    # состояния и акценты
+    "success":           ("#2e9e5b", "#58c987"),   # галочка и текст «готово» в командной строке
+    "link":              ("#2f7fd8", "#4a9eff"),   # ссылки в заметках и подсказках
+    "pulse_ring":        ("#ffffff", "#ffffff"),   # кольцо у кнопки панели, когда режим включили
     # подсказка
     "tooltip_bg":        ("#4d26fa", "#4d26fa"),
     "tooltip_text":      ("#ffffff", "#ffffff"),
 }
+
+# Какой текст на каких фонах стоит: по этому списку проверяется читаемость темы (и в редакторе, и при загрузке).
+TEXT_ON = {
+    "button_text":       ("button", "button_hover"),
+    "active_text":       ("active", "active_hover"),
+    "danger_text":       ("danger", "danger_hover"),
+    "help_text":         ("help_badge",),
+    "text":              ("window_bg", "panel_bg", "card_bg"),
+    "text_dim":          ("window_bg", "panel_bg", "card_bg"),
+    "ghost_text":        ("window_bg", "panel_bg", "ghost_hover"),
+    "entry_text":        ("entry_bg",),
+    "entry_placeholder": ("entry_bg",),
+    "textbox_text":      ("textbox_bg",),
+    "dropdown_text":     ("dropdown_bg", "dropdown_hover"),
+    "tooltip_text":      ("tooltip_bg",),
+    "caption":           ("window_bg",),
+}
+WARN_BELOW = 4.5   # ниже этого контраста (WCAG для обычного текста) редактор и проверка темы предупреждают
+WARN_OVERRIDE = {"entry_placeholder": 3.0, "help_text": 3.0}  # подсказка в поле и значок «?» читаются слабее намеренно
+FIX_BELOW = 2.0    # ниже этого текст почти сливается с фоном: при auto_contrast лаунчер подбирает чёрный или белый сам
 
 SHAPES = {
     "button_radius":  6,
@@ -103,7 +134,12 @@ SHAPES = {
     "entry_radius":   6,
     "tile_radius":    6,
     "sidebar_radius": 6,
+    "sidebar_panel_radius": 6,   # углы самой боковой панели
+    "sidebar_gap":    8,    # отступ боковой панели от краёв окна (0: вплотную)
     "texture_inset":  0,
+    "tile_gap":       8,    # отступ вокруг плиток; между соседними плитками он вдвое больше
+    "select_width":   3,    # толщина рамки выбора плитки
+    "scrollbar_width": 14,  # ширина полосы прокрутки
 }
 
 TILE_COLORS = [
@@ -125,6 +161,15 @@ _images: dict = {}
 FONT_FAMILY = None             # шрифт и размер из theme.json (None = стандартные)
 FONT_SIZE = None
 ICON_FONT = DEFAULT_ICON_FONT
+AUTO_CONTRAST = True           # подбирать читаемый текст, если тема задала почти неотличимый от фона
+FIXED_COLORS: list = []        # какие цвета текста пришлось исправить в текущей теме: [(ключ, было, стало)]
+TILE_FONT = None               # отдельный шрифт названий на плитках (None = общий)
+NOTES_FONT = None              # отдельный шрифт текста заметок (None = общий)
+ANIMATIONS = {}                # анимации включённой темы (anim.THEME_PARAMS)
+SURFACE = surface.DEFAULT_STYLE   # стиль кнопок и плиток: flat, raised, inset, bevel
+SURFACE_DEPTH = surface.DEFAULT_DEPTH
+BACKGROUND = dict(backdrop.BG_DEFAULTS)   # обои главного окна: fit, zoom, off_x, off_y, blur, dim (сам файл обоев ищет backdrop.find_wallpaper)
+GLASS = dict(backdrop.GLASS_DEFAULTS)     # стекло: enabled (панель), opacity, blur, tiles, buttons, item_opacity, edge, grain
 
 # ---------------------------------------------------------------------------
 # Вспомогательные функции
@@ -150,6 +195,88 @@ def _effective_mode(mode: str) -> str:
         bg = qapp.palette().color(QPalette.ColorRole.Window)
         return "dark" if bg.lightness() < 128 else "light"
     return "dark"
+
+
+def _luminance(color: str) -> float:
+    channels = []
+    for i in (1, 3, 5):
+        v = int(color[i:i + 2], 16) / 255
+        channels.append(v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+
+def contrast(a: str, b: str) -> float:
+    """Контраст двух цветов "#rrggbb" по WCAG: от 1 (одинаковые) до 21 (чёрный на белом)."""
+    la, lb = _luminance(a), _luminance(b)
+    if la < lb:
+        la, lb = lb, la
+    return (la + 0.05) / (lb + 0.05)
+
+
+def worst_contrast(text: str, backgrounds, colors: dict) -> tuple:
+    """(контраст, фон) для самого неудобного из фонов, на которых стоит текст."""
+    return min((contrast(text, colors[bg]), bg) for bg in backgrounds if bg in colors)
+
+
+def _fix_contrast(colors: dict) -> list:
+    """Цвета текста, которые почти сливаются с фоном, заменяются на белый или тёмный (что читается лучше).
+    Меняет colors на месте, возвращает [(ключ, было, стало)]."""
+    changed = []
+    for key, backgrounds in TEXT_ON.items():
+        if key not in colors:
+            continue
+        ratio, _bg = worst_contrast(colors[key], backgrounds, colors)
+        if ratio >= FIX_BELOW:
+            continue
+        best = max(("#ffffff", "#1a1a1a"), key=lambda c: worst_contrast(c, backgrounds, colors)[0])
+        changed.append((key, colors[key], best))
+        colors[key] = best
+    return changed
+
+
+def load_options(name: str) -> dict:
+    """Общие параметры темы из theme.json: {"auto_contrast": bool}."""
+    data = None if name == DEFAULT_NAME else _theme_json(name)
+    value = data.get("auto_contrast") if data else None
+    return {"auto_contrast": value if isinstance(value, bool) else True}
+
+
+def problems(name: str) -> list[str]:
+    """Что не так с темой (по theme.json): неверные значения, неизвестные ключи, плохо читаемый текст.
+    Пустой список: замечаний нет. Стандартная тема не проверяется."""
+    data = None if name == DEFAULT_NAME else _theme_json(name)
+    if data is None:
+        return []
+    out = []
+    raw = data.get("colors", {})
+    if isinstance(raw, dict):
+        for key, value in raw.items():
+            if key not in COLORS:
+                out.append(tr("Неизвестный цвет «{key}»", key=key))
+            elif _pair(value) is None:
+                out.append(tr("Цвет «{key}» задан неверно: {value}", key=key, value=value))
+    raw = data.get("shapes", {})
+    if isinstance(raw, dict):
+        for key, value in raw.items():
+            if key not in SHAPES:
+                out.append(tr("Неизвестный размер «{key}»", key=key))
+            elif not (isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 40):
+                out.append(tr("Размер «{key}» должен быть целым числом от 0 до 40", key=key))
+    colors_spec = load(name)[0]
+    auto = load_options(name)["auto_contrast"]
+    touched = {k for k, v in (data.get("colors") or {}).items() if k in COLORS and _pair(v)} \
+        if isinstance(data.get("colors"), dict) else set()  # цвета, которые тема задала сама (остальные стандартные)
+    for mode, mode_name in (("light", tr("светлой")), ("dark", tr("тёмной"))):
+        colors = {k: _pick(v, mode) for k, v in colors_spec.items()}
+        for text_key, backgrounds in TEXT_ON.items():
+            if text_key not in touched and not touched.intersection(backgrounds):
+                continue  # тема этих цветов не трогала: стандартные значения не её забота
+            ratio, bg = worst_contrast(colors[text_key], backgrounds, colors)
+            if ratio < WARN_OVERRIDE.get(text_key, WARN_BELOW):
+                note = tr(" (исправлено автоматически)") if auto and ratio < FIX_BELOW else ""
+                out.append(tr("В {mode} теме «{fg}» плохо читается на «{bg}»: контраст {ratio}:1{note}",
+                              mode=mode_name, fg=text_key, bg=bg, ratio=f"{ratio:.1f}", note=note))
+    return out
 
 
 def _pair(value):
@@ -197,6 +324,8 @@ def load(name: str) -> tuple[dict, dict, list]:
             pair = _pair(raw_colors.get(key))
             if pair:
                 colors_spec[key] = pair
+        if not _pair(raw_colors.get("glass_tint")):   # в старых темах стекло красилось цветом панели
+            colors_spec["glass_tint"] = colors_spec["panel_bg"]
 
     raw_shapes = data.get("shapes", {})
     if isinstance(raw_shapes, dict):
@@ -204,6 +333,10 @@ def load(name: str) -> tuple[dict, dict, list]:
             val = raw_shapes.get(key)
             if isinstance(val, int) and 0 <= val <= 40:
                 shapes_spec[key] = val
+        if "sidebar_panel_radius" not in raw_shapes:   # в старых темах панель в предпросмотре была скруглена как карточки
+            shapes_spec["sidebar_panel_radius"] = shapes_spec["frame_radius"]
+        if "sidebar_gap" not in raw_shapes:   # в старых темах квадратная панель стояла вплотную, скруглённая парила
+            shapes_spec["sidebar_gap"] = 8 if shapes_spec["sidebar_panel_radius"] > 0 else 0
 
     raw_tiles = data.get("tiles", {})
     if isinstance(raw_tiles, dict):
@@ -215,6 +348,39 @@ def load(name: str) -> tuple[dict, dict, list]:
     return colors_spec, shapes_spec, tiles
 
 
+def load_style(name: str) -> tuple:
+    """(стиль поверхностей, сила эффекта) из блока "style" theme.json; неверное заменяется стандартным."""
+    data = None if name == DEFAULT_NAME else _theme_json(name)
+    block = data.get("style") if data else None
+    if not isinstance(block, dict):
+        return surface.DEFAULT_STYLE, surface.DEFAULT_DEPTH
+    kind = block.get("surface")
+    depth = block.get("depth")
+    if kind not in surface.STYLES:
+        kind = surface.DEFAULT_STYLE
+    if not isinstance(depth, (int, float)) or isinstance(depth, bool) or not 0 <= depth <= 100:
+        depth = surface.DEFAULT_DEPTH
+    return kind, int(depth)
+
+
+def load_background(name: str) -> dict:
+    """Блок "background" из theme.json: как обои ложатся на окно, размытие и затемнение (неверное заменяется стандартным)."""
+    data = None if name == DEFAULT_NAME else _theme_json(name)
+    return backdrop.valid_background(data.get("background") if data else None)
+
+
+def load_glass(name: str) -> dict:
+    """Блок "glass" из theme.json: включено ли стекло, сколько на панели цвета и насколько размыто то, что видно сквозь неё."""
+    data = None if name == DEFAULT_NAME else _theme_json(name)
+    return backdrop.valid_glass(data.get("glass") if data else None)
+
+
+def load_animations(name: str) -> dict:
+    """Блок "animations" из theme.json: только известные числа в допустимых пределах."""
+    data = None if name == DEFAULT_NAME else _theme_json(name)
+    return anim.valid_theme_params(data.get("animations") if data else None)
+
+
 def load_fonts(name: str) -> dict:
     """Шрифты из theme.json: {"family", "size", "icon_family"} (только заданные и верные)."""
     out = {}
@@ -222,7 +388,7 @@ def load_fonts(name: str) -> dict:
     fonts = data.get("fonts") if data else None
     if not isinstance(fonts, dict):
         return out
-    for key in ("family", "icon_family"):
+    for key in ("family", "icon_family", "tile_family", "notes_family"):
         value = fonts.get(key)
         if isinstance(value, str) and 0 < len(value.strip()) <= 60 and value.isprintable():
             out[key] = value.strip()
@@ -283,10 +449,19 @@ def image(name: str, size: int):
 # Генератор QSS
 # ---------------------------------------------------------------------------
 
+def _glass_side(c):
+    """Цвет боковых списков стеклянных окон: оттенок стекла с плотностью из темы (rgba для QSS)."""
+    r, g, b = (int(c["glass_tint"][i:i + 2], 16) for i in (1, 3, 5))
+    return f"rgba({r}, {g}, {b}, {round(255 * GLASS['opacity'] / 100)})"
+
+
 def _make_qss(c: dict, s: dict) -> str:
     br = s["button_radius"]
     fr = s["frame_radius"]
     er = s["entry_radius"]
+
+    def surf(color, pressed=False):          # фон и кромки кнопки в стиле темы (плоский: просто цвет)
+        return surface.style_css(color, SURFACE, SURFACE_DEPTH, pressed)
 
     return f"""
 /* === Общее === */
@@ -295,6 +470,15 @@ QMainWindow, QDialog, QWidget[window_root="true"] {{
 }}
 QWidget {{
     color: {c['text']};
+}}
+
+/* Стекло окон (glass_win ставит backdrop_view.WindowGlass): области прокрутки и боковые списки пропускают его */
+QWidget[glass_win="true"] QScrollArea,
+QWidget[glass_win="true"] QScrollArea > QWidget > QWidget {{
+    background-color: transparent;
+}}
+QWidget[glass_win="true"] QFrame[flat="true"] {{
+    background-color: {_glass_side(c)};
 }}
 
 /* === Фреймы / панели === */
@@ -322,18 +506,18 @@ QScrollArea > QWidget > QWidget {{
 
 /* === Кнопки === */
 QPushButton {{
-    background-color: {c['button']};
     color: {c['button_text']};
     border: none;
     border-radius: {br}px;
     padding: 6px 14px;
     min-height: 28px;
+    {surf(c['button'])}
 }}
 QPushButton:hover {{
-    background-color: {c['button_hover']};
+    {surf(c['button_hover'])}
 }}
 QPushButton:pressed {{
-    background-color: {c['button_hover']};
+    {surf(c['button_hover'], True)}
 }}
 QPushButton:disabled {{
     background-color: {c['panel_bg']};
@@ -341,11 +525,14 @@ QPushButton:disabled {{
 }}
 
 QPushButton[danger="true"] {{
-    background-color: {c['danger']};
-    color: {c['button_text']};
+    {surf(c['danger'])}
+    color: {c['danger_text']};
 }}
 QPushButton[danger="true"]:hover {{
-    background-color: {c['danger_hover']};
+    {surf(c['danger_hover'])}
+}}
+QPushButton[danger="true"]:pressed {{
+    {surf(c['danger_hover'], True)}
 }}
 
 QPushButton[ghost="true"] {{
@@ -358,11 +545,11 @@ QPushButton[ghost="true"]:hover {{
 }}
 
 QPushButton[active="true"] {{
-    background-color: {c['active']};
-    color: {c['button_text']};
+    {surf(c['active'])}
+    color: {c['active_text']};
 }}
 QPushButton[active="true"]:hover {{
-    background-color: {c['active_hover']};
+    {surf(c['active_hover'])}
 }}
 
 QPushButton[nav="true"] {{
@@ -397,6 +584,7 @@ QFrame[seg="true"] {{
 }}
 QPushButton[seg="true"] {{
     background-color: transparent;
+    border: none;
     color: {c['text']};
     border-radius: {max(br - 2, 0)}px;
     padding: 3px 14px;
@@ -461,12 +649,12 @@ QLabel[error="true"] {{
 /* === Полоса прокрутки === */
 QScrollBar:vertical {{
     background: transparent;
-    width: 14px;
+    width: {s['scrollbar_width']}px;
     margin: 2px;
 }}
 QScrollBar::handle:vertical {{
     background: {c['scrollbar']};
-    border-radius: 5px;
+    border-radius: {max(0, (s['scrollbar_width'] - 4) // 2)}px;
     min-height: 28px;
 }}
 QScrollBar::handle:vertical:hover {{
@@ -655,7 +843,7 @@ def apply(name: str = None, mode: str = None,
     mode — "dark" / "light" / "system" (None = оставить текущий)
     app  — экземпляр QApplication (None = QApplication.instance())
     """
-    global _colors, _shapes, CURRENT_TILE_COLORS, _pairs, FONT_FAMILY, FONT_SIZE, ICON_FONT
+    global _colors, _shapes, CURRENT_TILE_COLORS, _pairs, FONT_FAMILY, FONT_SIZE, ICON_FONT, TILE_FONT, NOTES_FONT, AUTO_CONTRAST, FIXED_COLORS, ANIMATIONS, SURFACE, SURFACE_DEPTH, BACKGROUND, GLASS
 
     if name is not None:
         _current["name"] = name
@@ -669,7 +857,14 @@ def apply(name: str = None, mode: str = None,
     fonts = load_fonts(_current["name"])
     FONT_FAMILY, FONT_SIZE = fonts.get("family"), fonts.get("size")
     ICON_FONT = fonts.get("icon_family", DEFAULT_ICON_FONT)
+    TILE_FONT, NOTES_FONT = fonts.get("tile_family"), fonts.get("notes_family")
+    ANIMATIONS = load_animations(_current["name"])
+    SURFACE, SURFACE_DEPTH = load_style(_current["name"])
+    BACKGROUND, GLASS = load_background(_current["name"]), load_glass(_current["name"])
+    anim.set_theme(ANIMATIONS)      # анимации темы: скорость, размеры при нажатии и т.п.
     _colors = {k: _pick(v, _current["mode"]) for k, v in colors_spec.items()}
+    AUTO_CONTRAST = load_options(_current["name"])["auto_contrast"]
+    FIXED_COLORS = _fix_contrast(_colors) if AUTO_CONTRAST else []
     _shapes = shapes_spec
     CURRENT_TILE_COLORS = tiles
 
@@ -714,7 +909,7 @@ def current_dir():
 
 def list_themes() -> list[tuple[str, str]]:
     """[(папка, название)]: сначала стандартная, потом найденные."""
-    found = [(DEFAULT_NAME, "Стандартная")]
+    found = [(DEFAULT_NAME, tr("Стандартная"))]
     try:
         folders = sorted(os.listdir(THEMES_DIR))
     except OSError:

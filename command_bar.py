@@ -1,10 +1,15 @@
 """Командная строка на PySide6: тонкая панель без рамки с полем ввода у нижнего края экрана.
 Над полем появляются подсказки (пока печатаешь), список команд и ответы.
 Окно верхнего уровня без родителя: оно должно открываться горячей клавишей, даже когда лаунчер свёрнут или спрятан."""
-from PySide6.QtCore import QEvent, QTimer, Qt, Signal
-from PySide6.QtGui import QCursor, QFont
+import math
+import threading
+
+from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QEvent, QPointF, QRectF, QTimer, Qt, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget)
 
+import anim
+import clipboard_history
 import i18n
 import sounds
 import storage
@@ -44,6 +49,121 @@ def clear_layout(layout):
             widget.deleteLater()
 
 
+def ok_color():
+    return QColor(theme.color("success"))
+
+
+def partial_line(points, progress):
+    """Начало ломаной длиной progress (0..1) от всей; последняя точка обрезается по длине."""
+    lengths = [math.dist(a, b) for a, b in zip(points, points[1:])]
+    left = sum(lengths) * max(0.0, min(1.0, progress))
+    out = [points[0]]
+    for (a, b), length in zip(zip(points, points[1:]), lengths):
+        if left >= length:
+            out.append(b)
+            left -= length
+        else:
+            f = left / length if length else 0.0
+            out.append((a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f))
+            break
+    return out
+
+
+class StatusIcon(QWidget):
+    """Значок состояния: пока действие идёт, крутится дуга; по окончании дуга гаснет, а на её месте
+    рисуется галочка или крестик."""
+    SIZE = 18
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self.state = "busy"   # busy (крутится) / morph (превращается) / ok / error
+        self.final = "ok"
+        self.t = 0.0          # ход превращения 0..1
+        self.angle = 0.0
+        self.spin = QVariantAnimation(self)
+        self.spin.setStartValue(0.0)
+        self.spin.setEndValue(360.0)
+        self.spin.setDuration(900)
+        self.spin.setLoopCount(-1)
+        self.spin.setEasingCurve(QEasingCurve.Type.Linear)
+        self.spin.valueChanged.connect(self._set_angle)
+        self.morph = None
+
+    def start_busy(self):
+        self.state = "busy"
+        self.spin.start()
+
+    def finish(self, error):
+        self.final = "error" if error else "ok"
+        ms = anim.duration(anim.STATUS_MS)
+        if ms <= 0:
+            self.spin.stop()
+            self.state = self.final
+            self.update()
+            return
+        self.state = "morph"
+        self.t = 0.0
+        if self.morph is None:
+            self.morph = QVariantAnimation(self)
+            self.morph.setStartValue(0.0)
+            self.morph.setEndValue(1.0)
+            self.morph.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self.morph.valueChanged.connect(self._set_t)
+            self.morph.finished.connect(self._morph_done)
+        self.morph.stop()
+        self.morph.setDuration(ms)
+        self.morph.start()
+
+    def _set_angle(self, v):
+        self.angle = float(v)
+        self.update()
+
+    def _set_t(self, v):
+        self.t = float(v)
+        self.update()
+
+    def _morph_done(self):
+        self.spin.stop()
+        self.state = self.final
+        self.t = 1.0
+        self.update()
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        s = self.SIZE
+        if self.state == "busy":
+            spin_alpha, symbol = 1.0, 0.0
+        elif self.state == "morph":
+            spin_alpha, symbol = 1.0 - min(1.0, self.t / 0.35), max(0.0, (self.t - 0.3) / 0.7)
+        else:
+            spin_alpha, symbol = 0.0, 1.0
+        if spin_alpha > 0:
+            c = QColor(theme.color("accent"))
+            c.setAlphaF(spin_alpha)
+            pen = QPen(c, 2.2)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            p.drawArc(QRectF(2.5, 2.5, s - 5, s - 5), int(-self.angle * 16), 270 * 16)
+        if symbol > 0:
+            pen = QPen(QColor(theme.color("error")) if self.final == "error" else ok_color(), 2.2)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            if self.final == "ok":
+                strokes = [[(0.24 * s, 0.54 * s), (0.42 * s, 0.72 * s), (0.78 * s, 0.30 * s)]]
+                parts = [partial_line(strokes[0], symbol)]
+            else:  # крестик: сначала одна линия, потом вторая
+                a = [(0.30 * s, 0.30 * s), (0.70 * s, 0.70 * s)]
+                b = [(0.70 * s, 0.30 * s), (0.30 * s, 0.70 * s)]
+                parts = [partial_line(a, min(1.0, symbol * 2)), partial_line(b, max(0.0, symbol * 2 - 1))]
+            for pts in parts:
+                if len(pts) > 1:
+                    for u, v in zip(pts, pts[1:]):
+                        p.drawLine(QPointF(*u), QPointF(*v))
+
+
 class InfoPanel(QFrame):
     """Панель над строкой: заголовок, строки с разделителями и подпись внизу."""
 
@@ -54,6 +174,7 @@ class InfoPanel(QFrame):
         self.box = QVBoxLayout(self)
         self.box.setContentsMargins(0, 4, 0, 4)
         self.box.setSpacing(0)
+        self.status = None  # (значок, надпись) строки состояния, пока она на экране
         self.apply_colors()
 
     def apply_colors(self):
@@ -62,6 +183,7 @@ class InfoPanel(QFrame):
 
     def clear(self):
         self.apply_colors()
+        self.status = None
         clear_layout(self.box)
 
     def label(self, text, color, size, bold=False, wrap=False):
@@ -117,6 +239,48 @@ class InfoPanel(QFrame):
         label.setContentsMargins(14, 8, 14, 8)
         self.box.addWidget(label)
 
+    def status_row(self, text):
+        """Строка фонового действия: крутящийся значок и текст. Итог показывает settle()."""
+        wrapper = QWidget()
+        row = QHBoxLayout(wrapper)
+        row.setContentsMargins(14, 8, 14, 8)
+        row.setSpacing(8)
+        icon = StatusIcon()
+        icon.start_busy()
+        label = QLabel(text)
+        label.setFont(font_px(13))
+        label.setWordWrap(True)
+        self.set_text_color(label, QColor(theme.color("text_dim")))
+        row.addWidget(icon, 0, Qt.AlignmentFlag.AlignTop)
+        row.addWidget(label, 1)
+        self.box.addWidget(wrapper)
+        self.status = (icon, label)
+
+    @staticmethod
+    def set_text_color(label, color):
+        palette = label.palette()
+        palette.setColor(QPalette.ColorRole.WindowText, color)
+        label.setPalette(palette)
+
+    def settle(self, text, error):
+        """Действие закончилось: текст меняется, цвет плавно переходит к итоговому, значок становится галочкой или крестиком."""
+        icon, label = self.status
+        label.setText(text)
+        start = QColor(theme.color("text_dim"))
+        end = QColor(theme.color("error")) if error else ok_color()
+        icon.finish(error)
+        ms = anim.duration(anim.STATUS_MS)
+        if ms <= 0:
+            self.set_text_color(label, end)
+            return
+        a = QVariantAnimation(label)
+        a.setDuration(ms)
+        a.setStartValue(0.0)
+        a.setEndValue(1.0)
+        a.setEasingCurve(QEasingCurve.Type.OutCubic)
+        a.valueChanged.connect(lambda t: self.set_text_color(label, anim.blend(start, end, float(t))))
+        a.start()
+
     def footer(self, text):
         label = self.label(text, theme.color("text_dim"), 11)
         label.setContentsMargins(14, 3, 14, 7)
@@ -158,9 +322,11 @@ class BarEntry(QLineEdit):
 
 class CommandBar(QWidget):
     visibility_changed = Signal(bool)  # панель показана или спрятана (кнопка на боковой панели горит, пока она открыта)
+    task_done = Signal(int, str, bool)  # фоновое действие закончилось: (номер действия, текст итога, ошибка)
 
     def __init__(self, registry):
         super().__init__(None)
+        self.FADE_IN = True  # появляется плавно (anim.py)
         self.registry = registry
         self.suggestions = []   # подсказки: список пар (команда, подходящее имя)
         self.arg_items = []     # подсказки по аргументам: (что подставить, метка, описание)
@@ -179,18 +345,25 @@ class CommandBar(QWidget):
         self.backdrop = None      # окно с размытым снимком экрана, создаётся при первом открытии
         self.home_bottom = 0      # нижний край строки без экранной клавиатуры (её появление поднимает строку)
         self.skin_key = None      # (тема, режим), для которых оформлены кнопки справа от поля
+        self.task_id = 0          # номер последнего фонового действия; итог устаревших (человек уже печатает другое) не показываем
+        self.task_done.connect(self.on_task_done)
 
         self.setWindowFlags(Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
                             | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)  # прозрачные углы вокруг скруглённой панели
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
+        # Окно без общей раскладки: рамка box всегда во всё окно, а содержимое inner стоит у нижнего края
+        # и сразу имеет нужную высоту. Окно же растёт и сжимается плавно (apply_geometry), лишнее обрезается рамкой.
+        self.cur_h = 0          # какой высоты окно сейчас (она меняется плавно)
+        self.target_h = 0       # какая нужна содержимому
+        self.rise = 0           # на сколько px окно сейчас ниже своего места (подъём при открытии)
+        self.shake_x = 0        # сдвиг по горизонтали при покачивании
+        self.h_anim = self.rise_anim = self.shake_anim = None
         # скруглённая тонкая рамка вокруг всего содержимого
-        self.box = QFrame()
+        self.box = QFrame(self)
         self.box.setObjectName("cmdbox")
-        outer.addWidget(self.box)
-        self.box_layout = QVBoxLayout(self.box)
+        self.inner = QWidget(self.box)
+        self.box_layout = QVBoxLayout(self.inner)
         self.box_layout.setContentsMargins(8, 8, 8, 7)
         self.box_layout.setSpacing(6)
 
@@ -235,7 +408,9 @@ class CommandBar(QWidget):
         self.suggestions = []
         self.arg_items = []
         self.hist_pos = None
+        self.task_id += 1
         self.show_message(HINT)
+        clipboard_history.remember_target()  # пока активно чужое окно: команда «буфер N» вставит текст именно в него
         self.show_backdrop(screen)  # до show(): иначе сама строка попадёт на снимок экрана
         self.show()
         self.raise_()
@@ -302,10 +477,15 @@ class CommandBar(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.rise_in()
         self.visibility_changed.emit(True)
 
     def hideEvent(self, event):
         super().hideEvent(event)
+        for a in (self.h_anim, self.rise_anim, self.shake_anim):
+            if a is not None:
+                a.stop()
+        self.rise = self.shake_x = 0
         if self.backdrop is not None:
             self.backdrop.hide_backdrop()
         self.visibility_changed.emit(False)
@@ -328,17 +508,87 @@ class CommandBar(QWidget):
         self.fit()
         QTimer.singleShot(0, self.fit)  # второй проход, когда Qt уже посчитал переносы строк
 
+    def content_height(self):
+        """Высота содержимого для текущей ширины (строки с переносом иначе сжимаются) плюс рамка."""
+        lay = self.box_layout
+        lay.activate()
+        height = lay.totalHeightForWidth(self.w - 2) if lay.hasHeightForWidth() else lay.sizeHint().height()
+        return max(height, lay.totalMinimumSize().height()) + 2
+
     def fit(self):
         """Подгоняем высоту под содержимое, нижний край (поле ввода) остаётся на месте.
-        Высота считается для заданной ширины: строки с переносом иначе сжимаются."""
-        self.setFixedWidth(self.w)
-        lay = self.layout()
-        self.box_layout.activate()
-        lay.activate()
-        height = lay.totalHeightForWidth(self.w) if lay.hasHeightForWidth() else lay.sizeHint().height()
-        height = max(height, lay.totalMinimumSize().height())
-        self.setFixedHeight(height)
-        self.move(self.x0, self.bottom - height)
+        Открытое окно меняет высоту плавно: панель растёт и сжимается вместе с числом подсказок."""
+        self.target_h = self.content_height()
+        ms = anim.duration(anim.BAR_HEIGHT_MS)
+        a = self.h_anim
+        if a is not None and a.state() == QAbstractAnimation.State.Running:
+            if a.endValue() == self.target_h:
+                self.apply_geometry(self.cur_h)  # уже растёт куда надо; только пересчитать положение
+                return
+            a.stop()
+        if not self.isVisible() or ms <= 0 or self.cur_h <= 0 or abs(self.target_h - self.cur_h) < 3:
+            self.apply_geometry(self.target_h)
+            return
+        if a is None:
+            a = self.h_anim = QVariantAnimation(self)
+            a.setEasingCurve(QEasingCurve.Type.OutCubic)
+            a.valueChanged.connect(lambda v: self.apply_geometry(int(v)))
+        a.setDuration(ms)
+        a.setStartValue(int(self.cur_h))
+        a.setEndValue(int(self.target_h))
+        a.start()
+
+    def apply_geometry(self, height):
+        """Окно высотой height у нижнего края (с учётом подъёма и покачивания)."""
+        self.cur_h = height
+        self.setGeometry(self.x0 + self.shake_x, self.bottom - height + self.rise, self.w, height)
+        self.box.setGeometry(0, 0, self.w, height)
+        self.inner.setGeometry(1, height - self.target_h + 1, self.w - 2, self.target_h - 2)
+
+    # --- подъём при открытии и покачивание при ошибке ---
+    def rise_in(self):
+        """Строка поднимается снизу вместе с проявлением окна."""
+        ms = anim.duration(anim.BAR_RISE_MS)
+        if self.rise_anim is not None:
+            self.rise_anim.stop()
+        if ms <= 0 or self.cur_h <= 0 or not anim.enabled("fx_bar_rise"):
+            self.rise = 0
+            return
+        if self.rise_anim is None:
+            self.rise_anim = QVariantAnimation(self)
+            self.rise_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self.rise_anim.valueChanged.connect(self._set_rise)
+        self.rise = anim.BAR_RISE_PX
+        self.apply_geometry(self.cur_h)
+        self.rise_anim.setDuration(ms)
+        self.rise_anim.setStartValue(float(anim.BAR_RISE_PX))
+        self.rise_anim.setEndValue(0.0)
+        self.rise_anim.start()
+
+    def _set_rise(self, value):
+        self.rise = round(float(value))
+        self.apply_geometry(self.cur_h)
+
+    def shake(self):
+        """Короткое покачивание влево-вправо: команда неизвестна или действие не удалось."""
+        ms = anim.duration(anim.SHAKE_MS)
+        if ms <= 0 or not anim.enabled("fx_shake") or not self.isVisible():
+            return
+        if self.shake_anim is None:
+            self.shake_anim = QVariantAnimation(self)
+            self.shake_anim.setStartValue(0.0)
+            self.shake_anim.setEndValue(1.0)
+            self.shake_anim.setEasingCurve(QEasingCurve.Type.Linear)
+            self.shake_anim.valueChanged.connect(self._set_shake)
+            self.shake_anim.finished.connect(lambda: self._set_shake(1.0))
+        self.shake_anim.stop()
+        self.shake_anim.setDuration(ms)
+        self.shake_anim.start()
+
+    def _set_shake(self, t):
+        t = float(t)  # две с половиной «качели», размах затухает
+        self.shake_x = round(math.sin(t * math.pi * 5) * anim.SHAKE_PX * (1 - t))
+        self.apply_geometry(self.cur_h)
 
     def set_text(self, text):
         self.quiet = True
@@ -403,6 +653,7 @@ class CommandBar(QWidget):
         if self.quiet:
             return
         self.hist_pos = None  # человек печатает сам: история закончилась
+        self.task_id += 1     # итог фонового действия больше не нужен: на экране уже другое
         self.paged = None
         self.suggestions = []
         self.arg_items = []
@@ -506,6 +757,7 @@ class CommandBar(QWidget):
             text = f"{self.arg_word} {self.arg_items[self.sel][0]}"
         if not text.strip():
             return
+        self.task_id += 1
         result = self.registry.run(text)
         if isinstance(result, str):
             result = Reply(result)
@@ -524,7 +776,40 @@ class CommandBar(QWidget):
         else:
             if result.error:
                 sounds.play("error")
-            self.show_message(result.text, error=result.error)  # текст остаётся в поле
+                self.shake()
+            if result.task is not None:  # действие пойдёт в фоне: значок крутится, пока не будет итога
+                self.info.clear()
+                self.info.status_row(result.text)
+                self.present()
+                self.start_task(result.task)
+            else:
+                self.show_message(result.text, error=result.error)  # текст остаётся в поле
+
+    def start_task(self, task):
+        """Выполнить долгое действие в фоне (интерфейс не замирает), потом заменить «подключаю...» итогом."""
+        self.task_id += 1
+        job = self.task_id
+
+        def work():
+            try:
+                text, error = task()
+            except Exception as e:
+                text, error = tr('Ошибка: {e}', e=e), True
+            self.task_done.emit(job, text, bool(error))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_task_done(self, job, text, error):
+        if job != self.task_id or not self.isVisible() or self.paged:
+            return  # человек уже печатает другое, закрыл строку или листает список
+        sounds.play("error" if error else "command_ok")
+        if self.info.status is not None:
+            self.info.settle(text, error)  # тот же ряд: значок становится галочкой или крестиком, цвет плавно меняется
+            self.present()
+        else:
+            self.show_message(text, error=error)
+        if error:
+            self.shake()
 
     def turn_page(self, step):
         if self.paged:

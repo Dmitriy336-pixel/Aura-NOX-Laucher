@@ -8,6 +8,7 @@ from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFileDialog, QHBoxLayout, QLineEdit,
                                QListWidget, QListWidgetItem, QPushButton, QVBoxLayout)
 
+import anim
 import programs
 from i18n import tr
 from ui_kit import button, label
@@ -53,6 +54,7 @@ class AddProgramDialog(QDialog):
         layout.addWidget(self.entry)
 
         self.list = QListWidget()
+        anim.smooth_scroll(self.list)
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)  # несколько сразу: Ctrl, Shift
         self.list.itemDoubleClicked.connect(lambda _item: self.accept_selected())
         self.list.itemSelectionChanged.connect(self.show_path)

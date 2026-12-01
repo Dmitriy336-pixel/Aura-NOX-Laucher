@@ -1,4 +1,4 @@
-"""Таймеры и напоминания для команд «таймер» и «напомни».
+"""Таймеры для команды «таймер».
 
 Список активных таймеров хранится в памяти. Каждый таймер — это QTimer, поэтому отмена
 действительно останавливает его, а сигнал приходит в главном потоке.
@@ -14,6 +14,7 @@ from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QMessageBox
 
 import sounds
+import i18n
 from i18n import tr
 
 _timers: list = []   # {id, label, fire_at, timer (QTimer)}
@@ -45,27 +46,29 @@ def _fire(app, timer_id):
 
 
 def fmt_delta(seconds):
-    """120 -> '2 мин', 3661 -> '1 ч 1 мин 1 с'"""
+    """120 -> '2 мин', 3661 -> '1 ч 1 мин 1 с' (единицы на языке интерфейса)."""
     s = int(seconds)
     h, s = divmod(s, 3600)
     m, s = divmod(s, 60)
     parts = []
     if h:
-        parts.append(f"{h} ч")
+        parts.append(f"{h} {i18n.pick('ч', 'h', 'год')}")
     if m:
-        parts.append(f"{m} мин")
+        parts.append(f"{m} {i18n.pick('мин', 'min', 'хв')}")
     if s or not parts:
-        parts.append(f"{s} с")
+        parts.append(f"{s} {i18n.pick('с', 's', 'с')}")
     return " ".join(parts)
 
 
-# единицы от длинных к коротким: иначе «м» съедает начало слова «минут», а «ч» — слова «часа»
-_H = r"(?:часов|часа|час|ч|hours|hour|hrs|hr|h)"
-_M = r"(?:минуты|минуту|минут|мин|м|minutes|minute|mins|min|m)"
-_S = r"(?:секунды|секунду|секунд|сек|с|seconds|second|secs|sec|s)"
+# единицы на русском, английском и украинском; lookahead не даёт короткой единице («м», «г»)
+# съесть начало слова («минут», «година»)
+_L = "a-zа-яёіїєґ"
+_H = r"(?:годину|години|година|годин|год|г|часов|часа|час|ч|hours|hour|hrs|hr|h)"
+_M = r"(?:хвилини|хвилину|хвилина|хвилин|хв|минуты|минуту|минута|минут|мин|м|minutes|minute|mins|min|m)"
+_S = r"(?:секунди|секунду|секунда|секунд|сек|с|seconds|second|secs|sec|s)"
 _NUM = r"(\d+(?:[.,]\d+)?)"
 _DURATION = re.compile(
-    rf"^(?:{_NUM}\s*{_H}(?![a-zа-яё]))?\s*(?:{_NUM}\s*{_M}(?![a-zа-яё]))?\s*(?:{_NUM}\s*{_S}(?![a-zа-яё]))?\s*(.*)$",
+    rf"^(?:{_NUM}\s*{_H}(?![{_L}]))?\s*(?:{_NUM}\s*{_M}(?![{_L}]))?\s*(?:{_NUM}\s*{_S}(?![{_L}]))?\s*(.*)$",
     re.IGNORECASE | re.DOTALL)
 
 

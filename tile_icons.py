@@ -5,6 +5,7 @@
 import os
 import shutil
 import uuid
+from i18n import tr
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication, QImage, QPixmap
@@ -18,7 +19,7 @@ def import_icon(source_path):
     """Проверяет и копирует картинку в папку icons. Возвращает новое имя файла.
     Если файл не картинка, бросает OSError."""
     if QImage(source_path).isNull():
-        raise OSError(f"Не удалось прочитать картинку: {source_path}")
+        raise OSError(tr("Не удалось прочитать картинку: {path}", path=source_path))
     os.makedirs(ICONS_DIR, exist_ok=True)
     name = uuid.uuid4().hex[:10] + (os.path.splitext(source_path)[1].lower() or ".png")
     shutil.copyfile(source_path, os.path.join(ICONS_DIR, name))

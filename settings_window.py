@@ -3,12 +3,14 @@
 внизу списка отделов кнопка «Сбросить всё»; заводские значения лежат в config.DEFAULT_SETTINGS.
 Окно не модальное: app.py создаёт его, вызывает show() и следит за сигналом destroyed."""
 from PySide6.QtGui import QColor
-from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, Qt, QTimer, QVariantAnimation
 from PySide6.QtWidgets import (QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
                                QSlider, QVBoxLayout, QWidget)
 from shiboken6 import isValid
 
+import anim
 import dialogs
+import backdrop_view
 import firstrun
 import sounds
 import theme
@@ -25,7 +27,7 @@ from icons_page import IconsPage
 from notes_settings import NotesFolderPage
 from settings_data import SETTINGS
 from theme_page import ThemePage
-from ui_kit import Segmented, Switch, button, clear_layout, label, repolish
+from ui_kit import Collapsible, Segmented, Switch, button, clear_layout, label, repolish
 
 INDENT = 20  # отступ пунктов слева
 
@@ -33,6 +35,8 @@ INDENT = 20  # отступ пунктов слева
 class SettingsWindow(QDialog):
     def __init__(self, master, settings, on_change):
         super().__init__(master)
+        self.FADE_IN = True  # появляется плавно (anim.py)
+        self.SCALE_IN = True  # и чуть вырастает (anim.py)
         self.settings = settings    # текущие значения (тот же словарь, что и у лаунчера)
         self.on_change = on_change  # on_change(ключ, новое значение)
         self.current = 0
@@ -53,10 +57,11 @@ class SettingsWindow(QDialog):
         self.slider_timer.timeout.connect(self.flush_slider)
 
         self.setWindowTitle(tr("Настройки"))
-        self.resize(900, 480)
+        self.resize(900, 500)
         self.setMinimumSize(520, 360)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         firstrun.apply_icon(self)
+        backdrop_view.attach_window_glass(self)   # стеклянный фон, если тема его просит
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -94,6 +99,7 @@ class SettingsWindow(QDialog):
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        anim.smooth_scroll(self.scroll)
         root.addWidget(self.scroll, 1)
 
         self.show_section(0)
@@ -158,9 +164,34 @@ class SettingsWindow(QDialog):
         self.show_section(self.current, keep_scroll=True)
 
     def go(self, index):
-        if index != self.current:
+        changed = index != self.current
+        if changed:
             sounds.play("nav")
         self.show_section(index)
+        if changed:
+            self.animate_page()
+
+    def animate_page(self):
+        """Новый раздел проявляется и чуть поднимается снизу."""
+        host = self.scroll.widget()
+        if host is None or not anim.enabled("fx_pages") or anim.duration(anim.PAGE_MS) <= 0:
+            return
+        anim.fade_widget(host)
+        lay = self.box
+
+        def shift(offset):
+            if isValid(lay):
+                lay.setContentsMargins(16, 10 + int(offset), 16, 16)
+
+        shift(anim.PAGE_SLIDE_PX)
+        a = QVariantAnimation(host)
+        a.setDuration(anim.duration(anim.PAGE_MS))
+        a.setStartValue(float(anim.PAGE_SLIDE_PX))
+        a.setEndValue(0.0)
+        a.setEasingCurve(QEasingCurve.Type.OutCubic)
+        a.valueChanged.connect(lambda v: shift(float(v)))
+        a.finished.connect(lambda: shift(0))
+        a.start()
 
     def show_section(self, index, keep_scroll=False, target=None):
         bar = self.scroll.verticalScrollBar()
@@ -222,14 +253,14 @@ class SettingsWindow(QDialog):
         for category in block["categories"]:
             self.draw_category(category, size=14)
         self.box = outer
-        content.setVisible(opened)
+        collapsible = Collapsible(content, opened)
 
         def arrow(is_open):
             return f"{'▾' if is_open else '▸'} {title}"
 
         def toggle():
-            now_open = not content.isVisible()
-            content.setVisible(now_open)
+            now_open = not collapsible.open
+            collapsible.set_open(now_open)
             head_btn.setText(arrow(now_open))
             (self.opened_blocks if now_open else self.closed_blocks).add(title)
             (self.closed_blocks if now_open else self.opened_blocks).discard(title)
@@ -242,7 +273,7 @@ class SettingsWindow(QDialog):
         lay.addWidget(head_btn)
         lay.addStretch(1)
         self.box.addWidget(head_wrap)
-        self.box.addWidget(content)
+        self.box.addWidget(collapsible)
         self.anchors[id(block)] = head_wrap
 
     def indented(self, widget):

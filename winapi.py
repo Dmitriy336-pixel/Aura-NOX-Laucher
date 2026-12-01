@@ -10,7 +10,7 @@ KEYEVENTF_KEYUP = 0x0002
 KEYS = {
     "win": 0x5B, "ctrl": 0x11, "shift": 0x10, "alt": 0x12,
     "left": 0x25, "right": 0x27,
-    "d": 0x44, "s": 0x53, "f4": 0x73,
+    "d": 0x44, "s": 0x53, "v": 0x56, "f4": 0x73,
     "vol_mute": 0xAD, "vol_down": 0xAE, "vol_up": 0xAF,
 }
 EXTENDED = {0x25, 0x27, 0x5B}  # стрелки и клавиша Win относятся к «расширенным»
@@ -154,12 +154,41 @@ def list_windows():
     return found
 
 
+def foreground():
+    """Окно на переднем плане (0, если узнать не вышло)."""
+    u = ctypes.windll.user32
+    u.GetForegroundWindow.restype = wintypes.HWND
+    return u.GetForegroundWindow() or 0
+
+
+def key_is_down(vk):
+    """Зажата ли клавиша прямо сейчас (по коду виртуальной клавиши)."""
+    return bool(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000)
+
+
 def focus_window(hwnd):
+    """Вернуть фокус окну. True, если оно действительно стало активным.
+    Раньше здесь «тапали» Alt, чтобы снять запрет Windows на передачу фокуса, но одиночный Alt в Блокноте,
+    Проводнике, Word и других программах с меню включает это меню, и следующее Ctrl+V уходило в него.
+    Теперь подключаемся к потоку ввода активного окна: Windows тогда разрешает передать фокус и без клавиш."""
     u = _user32()
+    u.BringWindowToTop.argtypes = [wintypes.HWND]
+    u.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
     if u.IsIconic(hwnd):
         u.ShowWindow(hwnd, SW_RESTORE)  # свёрнутое окно сначала разворачиваем
-    send_combo("alt")  # короткое нажатие Alt снимает запрет Windows на передачу фокуса
-    u.SetForegroundWindow(hwnd)
+    current = foreground()
+    if current == hwnd:
+        return True
+    mine = ctypes.windll.kernel32.GetCurrentThreadId()
+    theirs = u.GetWindowThreadProcessId(current, None) if current else 0
+    attached = bool(theirs and theirs != mine and u.AttachThreadInput(mine, theirs, True))
+    try:
+        u.BringWindowToTop(hwnd)
+        u.SetForegroundWindow(hwnd)
+    finally:
+        if attached:
+            u.AttachThreadInput(mine, theirs, False)
+    return foreground() == hwnd
 
 
 # --- экранная клавиатура и фокус ---
@@ -211,3 +240,16 @@ def window_top_gap(class_name):
     if not u.GetMonitorInfoW(u.MonitorFromWindow(hwnd, 2), ctypes.byref(info)):  # 2: ближайший монитор
         return None
     return max(0, info.rcMonitor.bottom - rect.top)
+
+
+def minimize_window(hwnd):
+    """Свернуть окно по дескриптору."""
+    u = _user32()
+    return bool(u.ShowWindow(hwnd, 6))  # SW_MINIMIZE
+
+
+def close_window(hwnd):
+    """Попросить окно закрыться (как крестик: приложение может спросить про сохранение)."""
+    u = _user32()
+    u.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    return bool(u.PostMessageW(hwnd, 0x0010, 0, 0))  # WM_CLOSE

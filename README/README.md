@@ -2,19 +2,23 @@
 
 [Русский](README.ru.md) · [Українська](README.uk.md)
 
-A Windows launcher written in Python and PySide6 (Qt): a window of program tiles, a sidebar with quick buttons, a command bar, notes, visual themes and event sounds. It works with keyboard and mouse, can live in the background and be summoned with a hotkey.
+A Windows launcher written in Python and PySide6 (Qt): a window of program tiles, a sidebar with quick buttons, a command bar, notes, a performance mode for games, visual themes with wallpapers and glass, smooth animations and event sounds. It works with keyboard and mouse, can live in the background and be summoned with a hotkey.
 
 ## Features
 
 - **Tiles.** Any program, shortcut or `.bat` file becomes a tile. Tiles can be rearranged with the mouse or keyboard, recolored and given custom icons. Icons are picked automatically from the `icon_pack` folder, from the program itself or from a shortcut.
 - **Tile hotkeys.** Every tile has its own key (digits and letters, on any keyboard layout). Pressing it launches the tile at once.
-- **Sidebar.** Buttons for settings, the command bar, notes, drag lock and high-performance mode. Unneeded buttons can be hidden.
+- **Sidebar.** Buttons for settings, the command bar, notes, drag lock and performance mode (⚡). Unneeded buttons can be hidden.
+- **Performance mode.** A separate window with a library of your games. One switch moves Windows to the high-performance power plan, turns off notifications, closes chosen programs and raises game priority (see below).
+- **Play time.** The launcher counts how long you play each game from the library: today, this week and in total.
 - **Command bar.** Opens from any program with a global hotkey. It has built-in commands and your own, folder and file navigation, favorite folders, quick notes and a command history (see below). While the bar is open, the screen behind it is blurred and dimmed (configurable, can be turned off).
 - **Program search.** The tile with a magnifier (or the “+” itself, depending on a setting) finds a program by name among Start menu and desktop shortcuts and programs registered in Windows; if nothing is found, you can search the disk or pick a file by hand.
 - **Three languages.** Russian, English, Ukrainian. The language is chosen on first launch and can be changed in the settings.
 - **Notes.** Plain `.md` files in a separate folder, with tabs, live Markdown styling, a formatting toolbar, search by title and text, pinning and autosave.
 - **Settings search.** The search field in the settings window finds the item you need and scrolls to it.
-- **Themes.** Colors, corner radii, fonts, images and button textures, light and dark mode.
+- **Themes.** Colors, corner radii, fonts, images and button textures, light and dark mode. A built-in theme editor with live preview, a theme manager (copy, rename, export, delete), contrast checking and ready-made surface styles for tiles and buttons (flat, raised, inset, bevel).
+- **Wallpapers and glass.** Wallpaper for the main window (fit, zoom, blur, dimming; random or time-of-day change from a theme's `wallpapers` folder) and a frosted-glass look for the sidebar, tiles, buttons and windows.
+- **Animations.** Tiles spring when pressed, appear one by one and glide into place; windows fade in, settings sections open smoothly, themes cross-fade, the mouse wheel scrolls smoothly. Speed is chosen in the settings (normal, fast, off), and every effect has its own switch.
 - **Sounds.** A sound for each event, a global volume and an on/off switch.
 - **Background mode.** The launcher hides completely and returns on a hotkey. Optional autostart with Windows.
 - **Built-in help.** A first-launch screen with the terms and a short guide, plus "FAQ" and "About" tabs in the settings.
@@ -59,13 +63,14 @@ Dragging can be locked with the ⇅ button on the sidebar.
 
 ### Global hotkeys
 
-They work from any program. All three can be changed in the settings.
+They work from any program. All four can be changed in the settings.
 
 | Default | Action |
 |---|---|
 | Ctrl+Alt+Space | show or hide the launcher (background mode) |
 | Ctrl+Alt+T | command bar |
 | Ctrl+Alt+N | notes |
+| Ctrl+Alt+P | turn performance mode on or off without opening its window |
 
 ### Command bar
 
@@ -82,7 +87,7 @@ Built-in commands (each has Russian and English names; the table shows both):
 | `громкость` / `vol` | system volume: `+`, `-`, `выкл` (mute) |
 | `блок` / `lock` | lock the computer |
 | `выключить` / `shutdown`, `перезагрузить` / `restart`, `отмена` / `cancel` | shutdown and restart with a delay so you can change your mind |
-| `производительность` / `perf` | high-performance mode |
+| `производительность` / `perf` | performance mode: `perf on`, `perf off`, or no word to toggle |
 | `заметки` / `notes` | open the notes |
 | `папка` / `folder` | folders and files: `folder downloads\...`, a space after the path shows actions (see below) |
 | `избранное` / `favs` | favorite folders: `favs`, `favs remove name` |
@@ -91,6 +96,16 @@ Built-in commands (each has Russian and English names; the table shows both):
 | `поиск` / `search` | web search: `поиск погода` |
 | `скрин` / `screenshot` | screenshot (snipping, Win+Shift+S) |
 | `счёт` / `calc` | calculator: `счёт 2+2*3` |
+| `конвертор` / `convert` | unit converter: `convert 5 km to mi`, `convert length` (list of units) |
+| `таймер` / `timer` | timer: `timer 10m tea`, `timer 1h30m`, `timer cancel` |
+| `процессы` / `proc`, `убить` / `kill` | top processes, and ending one by name or PID: `kill chrome` |
+| `инфо` / `info` | system information: battery, disks, IP, uptime |
+| `режим` / `mode` | modes (sets of actions): work, cinema, quiet, normal, or your own set |
+| `буфер` / `clipboard` | clipboard history: `clipboard` lists it, `clipboard 2` pastes item 2 into the window you were in |
+| `wifi` | Wi-Fi: `wifi status`, `wifi networks`, `wifi NetworkName` |
+| `bluetooth` / `bt` | Bluetooth: toggle, `on`, `off`, `status`, `list`, connect a device by name (`bt JBL`) |
+| `погода` / `weather` | weather: `weather Kyiv` (needs internet; cities are shown in the interface language) |
+| `экспорт` / `export`, `импорт` / `import` | save your own commands to a file and load them back |
 | `условия` / `terms` | terms of use |
 
 **Your own commands** are added in Settings, under "Команды" (Commands), and stored in `commands.json`. There are three kinds of action:
@@ -150,11 +165,11 @@ Each note is a file `<title>.md` in a shared folder, by default `Documents\Share
 
 ## Themes
 
-A theme is a folder `themes/<name>/` with a `theme.json` file and optional images. The full format is described in `themes/README.txt`, which is generated from the tables in `theme.py` and therefore always matches the code.
+A theme is a folder `themes/<name>/` with a `theme.json` file and optional images. The format is described in two guides in `themes/README/`: a short one (`README_Basic_*.md`) and a full one (`README_Pro_*.md`).
 
-A theme can change colors (pairs for light and dark mode), corner radii, fonts, the plus image, sidebar button icons (`sidebar_command.png`, `sidebar_notes.png`, `sidebar_lock.png`, `sidebar_perf.png`, `sidebar_settings.png`) and button textures (`texture_button.png`, `texture_button_hover.png`, `texture_active.png`). With textures present, the sidebar buttons become images, for example metallic ones.
+A theme can change colors (pairs for light and dark mode, including text on buttons, glass tint, links and the success color), corner radii and gaps, fonts (including separate fonts for tiles and notes), the plus image, sidebar button icons (`sidebar_command.png`, `sidebar_notes.png`, `sidebar_lock.png`, `sidebar_perf.png`, `sidebar_settings.png`) and button textures (`texture_button.png`, `texture_button_hover.png`, `texture_active.png`). It can also set the surface style of tiles and buttons (`style`), a wallpaper (`wallpaper.*` and the `background` block), the glass effect (the `glass` block) and its own animation speed and strength (the `animations` block).
 
-Pick a theme in Settings, under "Темы" (Themes): theme cards, an "Add theme" button and creation of a new one. The chosen theme takes effect after a restart (there is a "Restart and apply" button). The dark, light or "as in Windows" mode switches instantly and works with any theme.
+Pick a theme in Settings, under "Темы" (Themes): theme cards, an "Add theme" button and creation of a new one. The **theme manager** (button on the same page) shows all themes as cards and lets you enable, edit, copy, rename, export and delete them. The **theme editor** has a live preview of the light and dark theme on the left; click an element and the matching setting is found on the right. Settings are on the "Colors", "Shapes and fonts" and "Tiles and textures" tabs, with search, undo and redo, saving as a copy and reset. The editor warns when text is hard to read on its background, and with automatic contrast on, the launcher picks black or white text itself where a theme leaves it nearly invisible. The dark, light or "as in Windows" mode switches instantly and works with any theme; with the smooth theme change on, the two modes cross-fade.
 
 ## Sounds
 
@@ -214,9 +229,20 @@ Notes on sound:
 - Each sound is opened in advance and plays as a fresh instance: there is no delay and repeats sound identical.
 - Bluetooth headphones go to sleep after a pause and may swallow or distort the start of a short sound. This is a headphone quirk, not a launcher bug. Sounds with a little silence at the start help.
 
-## High-performance mode
+## Performance mode
 
-The sidebar button (or the `производительность` command) switches the Windows power plan to high performance. The previous plan is remembered and restored when you turn it off.
+The ⚡ button on the sidebar opens the performance mode window; the `perf` command and the global hotkey (Ctrl+Alt+P by default) switch it on and off without opening the window. At the bottom of the screen a short bar shows the result.
+
+When you turn it on, it does what you chose:
+
+- switches the Windows power plan to high performance;
+- turns off Windows notifications;
+- closes the programs from your list;
+- raises the priority of games from the list.
+
+When you turn it off, the power plan and notifications return to how they were. Closed programs are remembered, and the summary window offers to start them again, all at once or one by one. The mode can switch on by itself when a game from the list starts, and switch off when all games are closed.
+
+The window keeps a **library of games** (a carousel; the most recently launched game comes first) with the time played shown on each card. A click on "Процессор" and "Память" (CPU and memory) can open the built-in process manager instead of the system one. Window frame, notifications, auto switching and the summary are set in Settings.
 
 ## Where things are stored
 
@@ -231,9 +257,10 @@ Data lives next to the program (next to the `exe` in the built version) and surv
 | Command history | `history.json` |
 | Tile icons | `icons/` |
 | Ready-made icons of popular programs | `icon_pack/` (a file named after the program: `obs.png` fits `obs64.exe`) |
-| Themes | `themes/` |
+| Themes | `themes/` (a theme's wallpaper set is in `themes/<name>/wallpapers/`) |
 | Sounds | `sounds/` |
 | Notes | `Documents\SharedNotes` or the folder from the settings |
+| Games, play time, performance mode settings | `settings.json` |
 
 Data files are written through a temporary file, so closing the program mid-write does not corrupt them. A damaged JSON file is set aside with the `.broken` extension instead of being overwritten.
 
@@ -245,22 +272,28 @@ Data files are written through a temporary file, so closing the program mid-writ
 | `app.py` | main window: assembles the parts and decides what to do on actions |
 | `config.py` | paths, sizes, default settings |
 | `storage.py` | loading and saving tiles and settings |
-| `tile_grid.py`, `tile_icons.py`, `icon_tools.py` | tile grid, icons |
+| `tile_grid.py`, `tile_icons.py`, `icon_tools.py` | animated tile grid, drag and drop, icons |
 | `sidebar.py`, `textures.py` | sidebar and its button textures |
 | `screen_blur.py` | blurred background behind the command bar |
 | `add_program.py`, `programs.py` | the “Add a program” window and the search for installed programs |
-| `theme.py`, `theme_page.py` | themes |
-| `command_bar.py`, `commands.py`, `builtin_commands.py`, `user_commands.py`, `calc.py` | command bar |
+| `theme.py`, `theme_page.py`, `theme_tools.py`, `theme_meta.py` | themes: loading, the settings page, files and cards, parameter descriptions |
+| `theme_editor.py`, `theme_preview.py`, `theme_manager.py` | theme editor with live preview, theme manager |
+| `backdrop.py`, `backdrop_view.py`, `surface.py` | wallpapers, glass, surface styles of tiles and buttons |
+| `anim.py` | all interface animations |
+| `perf_mode.py`, `perf_window.py`, `perf_summary.py`, `perf_dialogs.py`, `proc_view.py`, `powerplan.py` | performance mode: what it does, its window, the summary, the process manager |
+| `playtime.py` | time played in games |
+| `command_bar.py`, `commands.py`, `builtin_commands.py`, `user_commands.py`, `calc.py`, `converter.py`, `timers.py`, `clipboard_history.py` | command bar and its commands |
+| `weather.py`, `bt_tools.py`, `sysinfo.py` | weather, Bluetooth, system information |
 | `path_nav.py` | the `folder` command: folder and file navigation, favorites |
 | `notes_window.py`, `notes_store.py`, `notes_settings.py`, `md_edit.py` | notes and the Markdown-styled editor |
-| `settings_window.py`, `settings_data.py`, `controls_page.py`, `commands_page.py`, `color_picker.py`, `hotkey_capture.py` | settings window |
+| `settings_window.py`, `settings_data.py`, `controls_page.py`, `commands_page.py`, `icons_page.py`, `color_picker.py`, `hotkey_capture.py` | settings window |
 | `hotkey.py`, `keyfix.py` | global hotkeys, clipboard shortcuts on any layout |
 | `sounds.py` | event sounds |
 | `i18n.py`, `lang_en.py`, `lang_uk.py` | languages: the `tr()` function and translation tables |
 | `legal.py`, `firstrun.py` | terms of use, first-launch window |
 | `about_page.py`, `faq_page.py`, `faq_data.py` | "About" and "FAQ" tabs |
 | `ui_kit.py`, `dialogs.py` | shared Qt interface widgets and dialogs |
-| `autostart.py`, `powerplan.py`, `winapi.py`, `single_instance.py`, `launchers.py` | Windows integration |
+| `autostart.py`, `winapi.py`, `single_instance.py`, `launchers.py` | Windows integration |
 
 ### Adding a language
 
@@ -278,6 +311,8 @@ pyinstaller main.spec
 ```
 
 The finished program appears in `dist\Aura NOX Launcher\` (a folder build rather than a single exe: antivirus programs complain about it less; Qt makes the folder noticeably larger than it was with CustomTkinter). Data files will live next to `Aura NOX Launcher.exe`, and the `themes`, `sounds` and `icon_pack` folders must be copied there so that themes, sounds and ready-made icons work.
+
+`main.spec` also puts the `sounds` folder and the language modules (`lang_en`, `lang_uk`) into the build.
 
 ## Official sources
 
@@ -301,3 +336,6 @@ The program also uses Python, PySide6 / Qt (LGPL v3) and Pillow (HPND). The same
 - **No sound.** Check the switch and volume in Settings, General, Sounds, and the file name: it must match the event name.
 - **A theme did not apply.** A theme takes effect after a restart: press "Restart and apply".
 - **The launcher "disappeared".** It is in background mode: summon it with the hotkey or run `main.py` again.
+- **The mouse wheel or tiles feel too animated.** Turn the effects off one by one or set "Анимации" (Animations) to "Fast" or "Off" in the settings.
+- **Performance mode does not close a program.** Add the program to the list of programs to close in the performance mode settings; games from the list are never closed.
+- **Wi-Fi or Bluetooth commands do nothing.** Windows must have the adapter present; Bluetooth connects by the device name as Windows knows it (`bt list` shows the names).

@@ -5,12 +5,12 @@ import re
 import webbrowser
 
 from PySide6.QtCore import Qt, QUrl
+import theme
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QLabel, QTextBrowser
 
 URL = re.compile(r"https?://\S+")
 TRAILING = ".,;:!?)]}»\"'"   # знаки после адреса к нему не относятся: «(https://site.com).»
-LINK_COLOR = "#4a9eff"
 
 
 def open_url(url):
@@ -43,7 +43,7 @@ def to_html(text):
             out.append(html.escape(piece).replace("\n", "<br>"))
         else:
             safe = html.escape(url, quote=True)
-            out.append(f'<a href="{safe}" style="color:{LINK_COLOR}">{safe}</a>')
+            out.append(f'<a href="{safe}" style="color:{theme.color('link')}">{safe}</a>')
     return "".join(out)
 
 

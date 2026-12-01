@@ -6,7 +6,7 @@ AUTHOR/SOURCE (вкладка «О программе») и TERMS_AUTHOR/TERMS_S
 
 from config import APP_NAME
 
-TERMS_VERSION = "1"  # поменяй, если условия изменятся: окно с ними покажется ещё раз
+TERMS_VERSION = "2"  # поменяй, если условия изменятся: окно с ними покажется ещё раз
 
 # Вкладка «О программе»: строки «Автор» и «Официальный источник»
 AUTHOR = {"ru": "Dmitriy336-pixel", "en": "Dmitriy336-pixel", "uk": "Dmitriy336-pixel"}

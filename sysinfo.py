@@ -9,6 +9,8 @@ import subprocess
 import time
 from ctypes import wintypes
 
+from i18n import pick, tr
+
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -83,7 +85,7 @@ def local_ip():
         s.close()
         return ip
     except Exception:
-        return "не определён"
+        return tr("не определён")
 
 
 # ── аптайм ───────────────────────────────────────────────────────────────────
@@ -102,11 +104,12 @@ def uptime():
     days, rem = divmod(sec, 86400)
     h, rem = divmod(rem, 3600)
     m = rem // 60
+    d_u, h_u, m_u = pick("д", "d", "д"), pick("ч", "h", "год"), pick("мин", "min", "хв")
     if days:
-        return f"{days} д {h} ч {m} мин"
+        return f"{days} {d_u} {h} {h_u} {m} {m_u}"
     if h:
-        return f"{h} ч {m} мин"
-    return f"{m} мин"
+        return f"{h} {h_u} {m} {m_u}"
+    return f"{m} {m_u}"
 
 
 # ── Wi-Fi ─────────────────────────────────────────────────────────────────────
@@ -170,21 +173,45 @@ def wifi_connect(ssid):
     return r.returncode == 0
 
 
+def wifi_current_names():
+    """Как называется текущая сеть: SSID и имя профиля в нижнем регистре (у сохранённой сети они бывают разными)."""
+    out = _run(["netsh", "wlan", "show", "interfaces"])
+    names = set()
+    for key in (r"SSID", r"Profile|Профиль|Профіль"):
+        found = re.search(rf"(?mi)^\s*(?:{key})\s*:\s*(.+)$", out)
+        if found:
+            names.add(found.group(1).strip().lower())
+    return names
+
+
+def wifi_wait(ssid, timeout=15):
+    """Ждать, пока Windows действительно подключится к сети (netsh connect отвечает сразу, а подключение идёт дальше).
+    True, если подключились; False, если за timeout секунд не вышло."""
+    target = ssid.strip().lower()
+    deadline = time.time() + timeout
+    while True:
+        if target in wifi_current_names():
+            return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.6)
+
+
 def wifi_toggle():
     """Отключиться от Wi-Fi или подключиться к последней сохранённой сети."""
     ssid, enabled = wifi_status()
     if not enabled:
-        return False, "Wi-Fi адаптер не найден"
+        return False, tr("Wi-Fi адаптер не найден")
     if ssid:
         _run(["netsh", "wlan", "disconnect"])
-        return True, "Wi-Fi отключён"
+        return True, tr("Wi-Fi отключён")
     out = _run(["netsh", "wlan", "show", "profiles"])
     profiles = re.findall(r":\s*(.+)", out)
     if profiles:
         last = profiles[-1].strip()
         ok = wifi_connect(last)
-        return True, f"Подключение к «{last}»..." if ok else f"Не удалось подключиться к «{last}»"
-    return True, "Wi-Fi включён, сохранённых сетей нет"
+        return True, tr('Подключение к «{v}»...', v=last) if ok else tr('Не удалось подключиться к «{v}»', v=last)
+    return True, tr("Wi-Fi включён, сохранённых сетей нет")
 
 
 # ── Bluetooth ─────────────────────────────────────────────────────────────────
@@ -233,24 +260,65 @@ def bluetooth_set(want="toggle"):
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             creationflags=NO_WINDOW, timeout=25)
     except FileNotFoundError:
-        return False, "PowerShell не найден"
+        return False, tr("PowerShell не найден")
     except subprocess.TimeoutExpired:
-        return False, "Bluetooth не ответил за 25 секунд"
+        return False, tr("Bluetooth не ответил за 25 секунд")
     except OSError as e:
-        return False, f"Не удалось запустить PowerShell: {e}"
+        return False, tr("Не удалось запустить PowerShell: {e}", e=e)
     m = re.search(r"BT:(\w+)(?:[ \t]+(.*))?", r.stdout or "")
     if not m:
-        return False, "Не удалось управлять Bluetooth"
+        return False, tr("Не удалось управлять Bluetooth")
     result, detail = m.group(1), (m.group(2) or "").strip()
     if result == "on":
-        return True, "Bluetooth включён"
+        return True, tr("Bluetooth включён")
     if result == "off":
-        return True, "Bluetooth выключен"
+        return True, tr("Bluetooth выключен")
     if result == "none":
-        return False, "Bluetooth-адаптер не найден"
+        return False, tr("Bluetooth-адаптер не найден")
     if result == "denied":
-        return False, "Windows не разрешила управлять Bluetooth (Параметры → Конфиденциальность → Радиомодули)"
-    return False, f"Не удалось управлять Bluetooth: {detail}" if detail else "Не удалось управлять Bluetooth"
+        return False, tr("Windows не разрешила управлять Bluetooth (Параметры → Конфиденциальность → Радиомодули)")
+    return False, tr("Не удалось управлять Bluetooth: {e}", e=detail) if detail else tr("Не удалось управлять Bluetooth")
+
+
+def _radio(kind, want):
+    """Радиомодуль через WinRT (тот же скрипт, что у Bluetooth): (результат, детали).
+    kind: 'WiFi' или 'Bluetooth'; want: 'on' | 'off' | 'toggle' | 'status'.
+    Результат: on | off | disabled | none | denied | error."""
+    script = _BT_SCRIPT.replace("'Bluetooth'", f"'{kind}'").replace("__WANT__", want)
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    try:
+        r = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-EncodedCommand", encoded],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            creationflags=NO_WINDOW, timeout=25)
+    except (OSError, subprocess.SubprocessError) as e:
+        return "error", str(e)
+    m = re.search(r"BT:(\w+)(?:[ \t]+(.*))?", r.stdout or "")
+    if not m:
+        return "error", ""
+    return m.group(1), (m.group(2) or "").strip()
+
+
+def wifi_radio(want="status"):
+    """Состояние радиомодуля Wi-Fi или его переключение: (результат, детали), результаты те же, что у _radio."""
+    return _radio("WiFi", want)
+
+
+def wifi_radio_set(want="toggle"):
+    """Включить, выключить или переключить Wi-Fi (want: on | off | toggle | status). Возвращает (ok, сообщение)."""
+    state, detail = wifi_radio(want)
+    if state == "on":
+        return True, tr("Wi-Fi включён")
+    if state == "off":
+        return True, tr("Wi-Fi выключен")
+    if state == "none":
+        return False, tr("Wi-Fi адаптер не найден")
+    if state == "denied":
+        return False, tr("Windows не разрешила управлять Wi-Fi (Параметры → Конфиденциальность → Радиомодули)")
+    if state == "disabled":
+        return False, tr("Wi-Fi отключён в системе (Диспетчер устройств)")
+    return False, tr("Не удалось управлять Wi-Fi: {e}", e=detail) if detail else tr("Не удалось управлять Wi-Fi")
 
 
 def bluetooth_toggle():

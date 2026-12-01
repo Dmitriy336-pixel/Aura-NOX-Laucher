@@ -1,11 +1,74 @@
 """Мелкие общие помощники для окон на PySide6: подписи, кнопки, перерисовка стиля, очистка раскладки, открыть папку."""
 import os
 
-from PySide6.QtCore import QRectF, QSize, Qt
+from PySide6.QtCore import QEasingCurve, QRectF, QSize, Qt, QVariantAnimation
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton
+from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QPushButton, QWidget
 
+import anim
 import theme
+
+
+class Collapsible(QWidget):
+    """Сворачиваемый блок: плавно раскрывается и сворачивается по высоте, лишнее обрезается.
+    Содержимое (content) стоит без раскладки и всегда имеет полную высоту; блок сообщает окружающей
+    раскладке только ту часть высоты, которая сейчас открыта."""
+
+    def __init__(self, content, opened):
+        super().__init__()
+        self.content = content
+        content.setParent(self)
+        content.show()
+        self.open = opened
+        self.frac = 1.0 if opened else 0.0  # какая часть высоты открыта
+        self._anim = None
+
+    def content_height(self, width):
+        lay = self.content.layout()
+        lay.activate()
+        height = lay.totalHeightForWidth(width) if lay.hasHeightForWidth() else lay.sizeHint().height()
+        return max(height, lay.totalMinimumSize().height())
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return round(self.content_height(width) * self.frac)
+
+    def sizeHint(self):
+        width = self.content.sizeHint().width()
+        return QSize(width, self.heightForWidth(width))
+
+    def minimumSizeHint(self):
+        return QSize(0, 0)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.content.setGeometry(0, 0, self.width(), self.content_height(self.width()))
+
+    def set_open(self, opened, animate=True):
+        if opened == self.open:
+            return
+        self.open = opened
+        target = 1.0 if opened else 0.0
+        ms = anim.duration(anim.EXPAND_MS)
+        if self._anim is not None:
+            self._anim.stop()
+        if not animate or ms <= 0 or not anim.enabled("fx_expand") or not self.isVisible():
+            self._set_frac(target)
+            return
+        if self._anim is None:
+            self._anim = QVariantAnimation(self)
+            self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self._anim.valueChanged.connect(lambda v: self._set_frac(float(v)))
+        self._anim.setDuration(ms)
+        self._anim.setStartValue(float(self.frac))
+        self._anim.setEndValue(target)
+        self._anim.start()
+
+    def _set_frac(self, frac):
+        self.frac = frac
+        self.updateGeometry()
 
 
 def repolish(widget):
@@ -74,6 +137,37 @@ class Switch(QCheckBox):
         super().__init__(text, parent)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._t = 0.0       # положение бегунка во время движения: 0 — выключен, 1 — включён
+        self._move = None   # анимация движения
+        self.toggled.connect(self._slide)
+
+    def _slide(self, checked):
+        """Бегунок плавно переезжает в новое положение (если окно на виду и анимации включены)."""
+        target = 1.0 if checked else 0.0
+        d = anim.duration(anim.SWITCH_MS)
+        start = self._t if self._moving() else 1.0 - target  # посреди движения разворачиваемся с того места
+        if d <= 0 or not self.isVisible():
+            if self._move is not None:
+                self._move.stop()
+            self._t = target
+            self.update()
+            return
+        if self._move is None:
+            self._move = QVariantAnimation(self)
+            self._move.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self._move.valueChanged.connect(self._set_t)
+        self._move.stop()
+        self._move.setDuration(d)
+        self._move.setStartValue(float(start))
+        self._move.setEndValue(target)
+        self._move.start()
+
+    def _moving(self):
+        return self._move is not None and self._move.state() == QVariantAnimation.State.Running
+
+    def _set_t(self, value):
+        self._t = float(value)
+        self.update()
 
     def sizeHint(self):
         fm = self.fontMetrics()
@@ -90,12 +184,13 @@ class Switch(QCheckBox):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         y = (self.height() - self.H) / 2
-        on = self.isChecked()
+        # без движения положение всегда по состоянию (его могли поменять, не посылая сигнал toggled)
+        t = self._t if self._moving() else (1.0 if self.isChecked() else 0.0)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(theme.color("button" if on else "switch_off")))
+        p.setBrush(anim.blend(QColor(theme.color("switch_off")), QColor(theme.color("button")), t))
         p.drawRoundedRect(QRectF(0, y, self.W, self.H), self.H / 2, self.H / 2)
         knob = self.H - 4
-        x = self.W - knob - 2 if on else 2
+        x = 2 + (self.W - knob - 4) * t
         p.setBrush(QColor("#ffffff"))
         p.drawEllipse(QRectF(x, y + 2, knob, knob))
         if self.text():
