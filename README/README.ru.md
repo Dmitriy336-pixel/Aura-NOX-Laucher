@@ -319,8 +319,8 @@ pyinstaller main.spec
 Оригинальную программу можно скачать только здесь:
 
 - **GitHub:** https://github.com/Dmitriy336-pixel/Aura-NOX-Laucher
-- **Telegram:** [ссылка на канал]
-- **YouTube:** [ссылка на канал]
+- **Itch:**  https://dmitriy336-pixel.itch.io/aura-nox-launcher
+- **YouTube:** https://www.youtube.com/@Aura_NOX_Laucher_Official
 
 Всё, что называется «Aura NOX Launcher», но получено не из этих мест, не от автора. За такие версии и за добавленный в них код автор не отвечает (см. условия использования в программе).
 

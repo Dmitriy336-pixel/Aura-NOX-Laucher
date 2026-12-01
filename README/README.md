@@ -319,8 +319,8 @@ The finished program appears in `dist\Aura NOX Launcher\` (a folder build rather
 The original program can be downloaded only from these places:
 
 - **GitHub:** https://github.com/Dmitriy336-pixel/Aura-NOX-Laucher
-- **Telegram:** [channel link]
-- **YouTube:** [channel link]
+- **YouTube:** https://www.youtube.com/@Aura_NOX_Laucher_Official
+- **Itch:**  https://dmitriy336-pixel.itch.io/aura-nox-launcher
 
 Anything called "Aura NOX Launcher" that did not come from these places is not from the author. The author is not responsible for such versions or for any code added to them (see the terms of use in the program).
 
